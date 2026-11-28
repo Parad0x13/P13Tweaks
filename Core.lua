@@ -124,6 +124,12 @@ do
             table.insert(P13TweaksDB.blockedLog, entry)
             while #P13TweaksDB.blockedLog > 10 do table.remove(P13TweaksDB.blockedLog, 1) end
         end
+        -- Known and harmless: our map features set the world map's zone (WorldMapFrame:SetMapID), so in combat
+        -- the game's own quest pins inherit the blame when they set which mouse buttons pass through them. The
+        -- call is skipped, the map works; only right-click-through on those pins is lost until combat ends.
+        if entry.func:find("SetPassThroughButtons", 1, true) and entry.stack and entry.stack:find("Blizzard_MapCanvas", 1, true) then
+            return
+        end
         ns:Print("|cffff5555the game blocked|r " .. entry.func .. " (" .. event .. "). Saved for diagnosis - please mention it.")
     end)
 end

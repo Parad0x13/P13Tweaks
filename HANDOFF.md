@@ -1,4 +1,13 @@
-# P13Tweaks – Handoff (2026-11-28, v0.31.39)
+# P13Tweaks – Handoff (2026-11-28, v0.31.41)
+
+## v0.31.41 (2026-11-28) - "the game blocked Button:SetPassThroughButtons()" chat spam silenced (user screenshot). NOT tested in game.
+- `blockedLog` stack: TOGGLEWORLDMAP (closing the map in combat) -> ClearFocusedQuestID -> QuestDataProvider:RefreshAllData -> AcquirePin -> MapCanvasPinMixin:CheckMouseButtonPassthrough -> SetPassThroughButtons (protected in combat). Blizzard code, blamed on us via taint: RefreshAllData reads `GetMap():GetMapID()`, and our features write it with `WorldMapFrame:SetMapID` (MapMemory on every open, MapSeamless, MapCenterKey, MapDungeonQuests). Already happening on 0.31.39.
+- Harmless (blocked, not forbidden: the call is skipped, only right-click passthrough on pins acquired in combat is lost). Core.lua's ADDON_ACTION_BLOCKED handler still logs it to `blockedLog` but no longer prints when func is SetPassThroughButtons and the stack has Blizzard_MapCanvas. Root fix would mean not calling SetMapID - rejected, it would break those features.
+
+## v0.31.40 (2026-11-28) - sound when you leave combat. NOT tested in game.
+- New `Features/CombatEnd.lua` (both .tocs, after SlotReady.lua; **new file = full game restart**). Option `combatEndSound` (toggleNumber, default on; `combatEndMin` seconds, default 3), Combat > new "Fights" section in Options.lua.
+- PLAYER_REGEN_DISABLED records fight start; REGEN_ENABLED plays SOUNDKIT.IG_PLAYER_INVITE (880) if fight >= min seconds and not dead. If the pet is still in combat, polls every 0.25 s (max 15 s); re-entering combat while waiting continues the same fight.
+- Also this session: user asked whether marked squares can tell ranged vs melee (yes in principle: GetActionInfo -> spell range; unverified on Forever) and in-combat detection; then decided against the extra complexity. Nothing built for that.
 
 ## v0.31.39 (2026-11-28) - first Done in square picking did nothing (user report). Dinging TESTED IN GAME: works.
 - `slotReadyLog` in the user's WTF showed MultiBarBottomLeftButton6 "done after 6.00 s -> DING" x4 (Arcane Shot), so the cooldown-animation approach works on Forever, in and out of combat as far as seen.

@@ -33,6 +33,7 @@ local LAYOUT = {
         { "Target range", { "rangeBeep", "rangeDot" } },
         { "Levelling", { "killsToLevel", "killTally" } },
         { "Spells", { "spellReady", "slotReady", "slotReadyMarks", "skillLog", "skillBeacon", "ammoWarn" } },
+        { "Fights", { "combatEndSound" } },
         { "Group", { "taggedMarks" } },
     } },
     { name = "Quests", icon = "Interface\\Icons\\INV_Scroll_03", sections = {
