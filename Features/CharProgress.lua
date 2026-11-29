@@ -245,9 +245,37 @@ local function ClassData()
     return DATA and DATA.classes and DATA.classes[token], token
 end
 
+-- A plan you make yourself (Character tab > Class > Change > Custom): a name, a main tree and your stats in
+-- order, saved per character in Per("charProgressCustom"). Its weights: each stat's usual size (one % of crit
+-- is worth about as much as 3-4 points of a main stat, like in the built-in plans) times how high you ranked it.
+local CUSTOM_STATS = {
+    { "STR", "Strength", 2 }, { "AGI", "Agility", 2 }, { "INT", "Intellect", 1.5 }, { "STA", "Stamina", 1.5 },
+    { "SPI", "Spirit", 1 }, { "AP", "Attack Power", 1 }, { "SP", "Spell Power", 1.2 }, { "HEAL", "Healing", 1 },
+    { "HIT", "Hit", 7 }, { "CRIT", "Crit", 7 }, { "HASTE", "Haste", 6 }, { "DEF", "Defense", 1.5 },
+    { "MP5", "Mana per 5 sec", 2.5 }, { "DPS", "Weapon damage", 14 },
+}
+local RANK_FACTOR = { 1, 0.7, 0.5, 0.35, 0.25, 0.15 }
+local function CustomBuild()
+    local c = Per("charProgressCustom")[CharKey()]
+    if type(c) ~= "table" or type(c.stats) ~= "table" or #c.stats == 0 then return end
+    local w, names = {}, {}
+    for i, key in ipairs(c.stats) do
+        for _, s in ipairs(CUSTOM_STATS) do
+            if s[1] == key then w[key] = s[3] * (RANK_FACTOR[i] or 0.1); names[#names + 1] = s[2] end
+        end
+    end
+    if w.AP then w.RAP = w.AP end   -- attack power counts for ranged too
+    return { name = (c.name and c.name ~= "") and c.name or "My plan", tree = c.tree, role = "Custom",
+             stats = table.concat(names, " > "), weights = w, points = {}, custom = true }
+end
+
 local function ChosenBuild(cls, talents)
-    if not (cls and cls.builds and #cls.builds > 0) then return end
     local pick = Per("charProgressBuild")[CharKey()]
+    if pick == "custom" then
+        local b = CustomBuild()
+        if b then return b, "custom" end
+    end
+    if not (cls and cls.builds and #cls.builds > 0) then return end
     if pick and cls.builds[pick] then return cls.builds[pick], pick end
     local level = UnitLevel("player") or 1
     local function Fits(b) return (level < 60) == (b.levelling and true or false) end
@@ -341,6 +369,8 @@ local function AddArmor(w)
 end
 
 local function Weights(build)
+    -- your own plan always wins over RestedXP's and the built-in numbers
+    if build and build.custom then return AddArmor(OwnWeights(build)), "your custom plan" end
     local _, token = UnitClass("player")
     local w, src = RXPWeights(token, UnitLevel("player") or 1, build and build.tree)
     if not w then w, src = OwnWeights(build), "built-in" end
@@ -395,7 +425,7 @@ local function TreeGroups(cls, talents, build)
     local mainTree = talents.top or buildTree
     local mainName = mainTree and mainTree.name or (build and build.tree)
     local mainW, mainSrc, mainBuild
-    if mainTree and buildTree ~= mainTree then
+    if mainTree and buildTree ~= mainTree and not (build and build.custom) then
         mainW, mainSrc, mainBuild = WeightsForTree(cls, mainName)   -- e.g. a Holy paladin whose plan is Retribution
     end
     if not mainW then mainW, mainSrc = Weights(build); mainBuild = build end
@@ -595,6 +625,17 @@ local function TipWeights()
     end
     return tipWeights, tipBuild, tipGroups
 end
+
+-- For the Character tab's vendor upgrade search (Character.lua): an item's score for your main
+-- talent tree (same scoring as the tooltip verdicts; nil = item data not loaded / no plan),
+-- the equip location -> inventory slots table, and whether you can dual-wield.
+function ns.GearScore(link)
+    local w = TipWeights()
+    if not (w and link) then return nil end
+    return Score(link, w, (select(9, GetItemInfo(link))))
+end
+ns.GearSlotsOf = SLOTS_OF
+ns.CanDualWield = DualWields
 
 ---------------------------------------------------------------------------
 -- Stat tags on item tooltips: "+3 Agility  ★ best for you", "+2 Strength  useless for you"
@@ -836,6 +877,31 @@ local function TrainerDue()
     if not seen then return level >= 2, nil end
     for l = seen + 1, level do if l % 2 == 0 then return true, seen end end
     return false, seen
+end
+
+-- For the Character tab's Class section (Character.lua): the plan and talent state in one table.
+-- { build, role, stats, roles, unspent, spent, top, next = { name, have, target, locked }, trainerDue, trainerSeen }
+function ns.ClassSummary()
+    DATA = DATA or ns.ProgressData
+    local ok, s = pcall(function()
+        local cls = ClassData()
+        local talents = ReadTalents()
+        local build = ChosenBuild(cls, talents)
+        local out = { roles = cls and cls.roles, unspent = talents.unspent, spent = talents.spent,
+                      top = talents.top and talents.top.name }
+        if build then
+            out.build, out.role, out.stats, out.custom = build.name, build.role, build.stats, build.custom
+            for _, step in ipairs(PlanSteps(build, talents)) do
+                if step.status == "todo" then
+                    out.next = { name = step.name, have = step.have or 0, target = step.target, locked = Locked(step.entry) }
+                    break
+                end
+            end
+        end
+        out.trainerDue, out.trainerSeen = TrainerDue()
+        return out
+    end)
+    return ok and s or nil
 end
 
 local function LowestDurability()
@@ -1186,7 +1252,7 @@ function Refresh()
         Bullet("Visit your " .. className .. " trainer in a city: " .. (seen and ("you've levelled since your last visit (level " .. seen .. ")") or "new spells come every 2 levels")
             .. ". Learn everything they offer - new ranks hit harder."
             .. ((C_AddOns and C_AddOns.IsAddOnLoaded and C_AddOns.IsAddOnLoaded("WhatsTraining")) and (GREY .. " (Your WhatsTraining tab in the spellbook lists exactly what.)" .. R) or "")
-            .. GREY .. " Right-click your portrait > Mark closest Class Trainer." .. R)
+            .. GREY .. " /p13 > Character > Class > Trainer > Mark." .. R)
     end
     local low, lowSlot = LowestDurability()
     if low and low < 0.3 then
@@ -1206,8 +1272,9 @@ function Refresh()
     if build then
         Add(WHITE .. build.name .. R .. (build.role and (GREY .. "  -  " .. build.role .. R) or ""), { indent = 4 })
         if build.why then Add(GREY .. build.why .. R, { indent = 4, font = "GameFontHighlightSmall" }) end
-        local b1 = PlaceButton("plan", "Other plans (" .. buildIdx .. "/" .. #cls.builds .. ")", 150, function()
-            local n = (buildIdx % #cls.builds) + 1
+        local idxNum = type(buildIdx) == "number" and buildIdx or 0   -- 0 = your custom plan
+        local b1 = PlaceButton("plan", "Other plans (" .. (idxNum > 0 and idxNum or "custom") .. "/" .. #cls.builds .. ")", 150, function()
+            local n = (idxNum % #cls.builds) + 1
             Per("charProgressBuild")[CharKey()] = n
             Refresh()
         end)
@@ -1341,16 +1408,6 @@ function Refresh()
         Heading("Common mistakes")
         List(cls.mistakes)
     end
-    if cls.forever then
-        Heading("Different in WoW Forever")
-        List(cls.forever)
-    end
-    if DATA.general then
-        Heading("Good to know")
-        for _, g in ipairs(DATA.general) do
-            if (not g.max or level <= g.max) and (not g.min or level >= g.min) then Bullet(g.text) end
-        end
-    end
     y = y - 10
     Add(GREY .. "Advice gathered from WoW Forever guides (" .. (DATA.updated or "?") .. "). Forever is still being patched - if a talent name here doesn't exist in game, it's skipped." .. R,
         { font = "GameFontHighlightSmall" })
@@ -1471,6 +1528,43 @@ ns:RegisterOption({
     label = "Item tooltips say which stats matter to you",
     tooltip = "Tags each stat line on an item:\n+3 Agility  |TInterface\\TargetingFrame\\UI-RaidTargetingIcon_1:12:12|t|cff40ff40 best for you|r\n+5 Attack Power  |cff40ff40good|r\n+2 Spirit  |cffffd200a little|r\n+2 Strength  |cff9d9d9duseless for you|r\n\nBased on your class and talent plan (Character Progression tab).",
 })
+
+-- For the Character tab's Class > Plan > Change (Character.lua):
+-- the plans to pick from, which one is picked (a number, or "custom"), and your custom plan.
+function ns.PlanOptions()
+    DATA = DATA or ns.ProgressData
+    local cls = ClassData()
+    local _, pick = ChosenBuild(cls, ReadTalents())
+    local list = {}
+    for i, b in ipairs((cls and cls.builds) or {}) do list[#list + 1] = { index = i, name = b.name, role = b.role, why = b.why } end
+    return list, pick, Per("charProgressCustom")[CharKey()]
+end
+-- pick = a plan number, or "custom"
+function ns.SetPlan(pick)
+    Per("charProgressBuild")[CharKey()] = pick
+    tipWeightsAt = 0   -- tooltips: score with the new plan right away
+    if page and page:IsVisible() then Refresh() end
+end
+-- c = { name, tree, stats = { "AGI", "AP", ... } } (keys from ns.CustomPlanStats)
+function ns.SaveCustomPlan(c)
+    Per("charProgressCustom")[CharKey()] = c
+    ns.SetPlan("custom")
+end
+-- remove your custom plan; if it was your plan, go back to the automatic pick (the plan matching your talents)
+function ns.DeleteCustomPlan()
+    Per("charProgressCustom")[CharKey()] = nil
+    if Per("charProgressBuild")[CharKey()] == "custom" then ns.SetPlan(nil) else ns.SetPlan(Per("charProgressBuild")[CharKey()]) end
+end
+ns.CustomPlanStats = CUSTOM_STATS
+function ns.TalentTreeNames()
+    local names = {}
+    for _, t in ipairs(ReadTalents().trees or {}) do names[#names + 1] = t.name end
+    if #names == 0 then
+        local _, token = UnitClass("player")
+        for _, n in ipairs(TREE_NAMES[token or ""] or {}) do names[#names + 1] = n end
+    end
+    return names
+end
 
 ns:RegisterCommand("build","open the Character Progression tab", function()
     local f = ns.optionsFrame

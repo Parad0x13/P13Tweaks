@@ -111,6 +111,18 @@ local function LoadAreaMap()
     return areaToUiMap
 end
 
+-- Mount sellers, by their (lower-case) title: "Horse Breeder", "Wolf Breeder", "Raptor Handler",
+-- "Kodo Mounts", "Mechanostrider Merchant", "Ram Breeder", "Undead Horse Merchant", "Riding ...", ...
+local MOUNT_WORDS = { "breeder", "mount", "riding", "raptor handler", "mechanostrider", "horse merchant",
+                      "kodo", "nightsaber", "frostsaber", "tiger" }
+local function IsMountSeller(sub)
+    if sub == "" then return false end
+    for _, w in ipairs(MOUNT_WORDS) do
+        if sub:find(w, 1, true) then return true end
+    end
+    return false
+end
+
 local function BuildTrainers()
     if trainers then return trainers end
     local lib = _G.LibQuestieDB
@@ -138,7 +150,9 @@ local function BuildTrainers()
         if HasFlag(NF.BANKER) or lg:find("banker", 1, true) then keys[#keys + 1] = "BANK" end
         if HasFlag(NF.AUCTIONEER) or lg:find("auctioneer", 1, true) then keys[#keys + 1] = "AUCTION" end
         if HasFlag(NF.REPAIR) then keys[#keys + 1] = "REPAIR" end
-        if HasFlag(NF.VENDOR) then keys[#keys + 1] = "VENDOR" end   -- any vendor buys your items
+        -- somewhere to sell: any vendor, except mount sellers (breeders, riding/mount merchants),
+        -- who the "Mark closest Vendor (to sell)" item shouldn't send you to
+        if HasFlag(NF.VENDOR) and not IsMountSeller(lg) then keys[#keys + 1] = "VENDOR" end
         if HasFlag(NF.FLIGHT_MASTER) then keys[#keys + 1] = "FLIGHT" end   -- FlightPoints.lua fallback
         if #keys > 0 then
             local _, friendly = pcall(Get, id, "friendlyToFaction")
@@ -467,6 +481,10 @@ local function Professions()
     end
     return list
 end
+-- For the Character tab (Character.lua): the profession list, and a waypoint to the nearest
+-- trainer who can teach a profession's next rank (p = an entry from the list).
+ns.ProfessionList = Professions
+ns.GuideToProfTrainer = function(p) GuideTo(p) end
 
 Update = function()
     wipe(shown)
@@ -600,15 +618,8 @@ if Menu and Menu.ModifyMenu then
     Menu.ModifyMenu("MENU_UNIT_SELF", function(_, root)
         if not ns:Get("classTrainerMenu") then return end
         root:CreateDivider()
-        root:CreateButton("Mark closest Class Trainer", GuideToClassTrainer)
+        -- (Class trainer and hunter ammo vendor: the Mark buttons in /p13 > Character > Class.)
         root:CreateButton("Mark closest Vendor (to sell)", GuideToVendor)
-        if select(2, UnitClass("player")) == "HUNTER" then
-            -- QuestieDB titles: bowyers, gunsmiths, ammunition sellers (same list as the low-ammo notice)
-            -- ns.GuideToAmmo (AmmoWarn.lua) falls back to General Goods if no bowyer/gunsmith is known
-            root:CreateButton("|TInterface\\Icons\\INV_Ammo_Arrow_02:14:14:0:0|t Mark closest Ammo vendor (arrows / bullets)", function()
-                if ns.GuideToAmmo then ns.GuideToAmmo() else ns.GuideToNpc("AMMO", "Ammo vendor") end
-            end)
-        end
         root:CreateButton("|TInterface\\Icons\\INV_Letter_15:14:14:0:0|t Mark closest Mailbox", GuideToMailbox)
         root:CreateButton("|TInterface\\Minimap\\Tracking\\Auctioneer:14:14:0:0|t Mark closest Auction House", GuideToAuctionHouse)
         root:CreateButton("|TInterface\\Minimap\\Tracking\\Banker:14:14:0:0|t Mark closest Bank", GuideToBank)
@@ -623,8 +634,9 @@ if Menu and Menu.ModifyMenu then
                 sub:CreateButton(label, function() GuideToWeaponMaster(w) end)
             end
         end
-        -- Submenu with every profession. Read fresh each time the menu opens; for ones you
-        -- know, GuideTo uses the cap to pick a trainer who teaches your next rank.
+        -- Submenu with every profession, learned or not (to learn a new one, or to help someone
+        -- else find a trainer). Read fresh each time the menu opens; for ones you know, GuideTo
+        -- uses the cap to pick a trainer who teaches your next rank.
         local known = Professions()
         local sub = root:CreateButton("Mark closest Profession Trainer")
         for _, s in ipairs(ALL_PROFS) do
@@ -653,8 +665,8 @@ ns:RegisterOption({
 ns:RegisterOption({
     key = "classTrainerMenu",
     type = "toggle",
-    label = "\"Mark closest Trainer\" items when right-clicking your portrait",
-    tooltip = "Adds \"Mark closest Class Trainer\", \"Mark closest Vendor (to sell)\" (nearest NPC who buys your items), \"Mark closest Ammo vendor\" (hunters only: nearest bowyer / gunsmith / ammo seller),\"Mark closest Mailbox\", \"Mark closest Auction House\", \"Mark closest Bank\", \"Mark closest Weapon Master\" (with a choice of weapon; only in games that still have weapon skills) and a \"Mark closest Profession Trainer\" submenu listing every profession (ones you haven't learned are greyed, but still work) to the menu you get by right-clicking your own portrait. Each puts a waypoint on the nearest matching trainer (needs QuestieDB). For a profession it looks for a trainer who teaches your next rank.",
+    label = "\"Mark closest...\" items when right-clicking your portrait",
+    tooltip = "Adds \"Mark closest Vendor (to sell)\" (nearest NPC who buys your items, not mount sellers), \"Mark closest Mailbox\", \"Mark closest Auction House\", \"Mark closest Bank\", \"Mark closest Weapon Master\" (with a choice of weapon; only in games that still have weapon skills) and a \"Mark closest Profession Trainer\" submenu listing every profession (ones you haven't learned are greyed, but still work - handy for learning a new one or helping someone else) to the menu you get by right-clicking your own portrait. Each puts a waypoint on the nearest matching NPC (needs QuestieDB). For a profession you know it looks for a trainer who teaches your next rank.\n\nClass trainer and hunter ammo vendor: use the Mark buttons in the Character tab.",
     default = true,
 })
 

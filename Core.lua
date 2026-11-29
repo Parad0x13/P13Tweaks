@@ -116,6 +116,15 @@ do
     ev:RegisterEvent("ADDON_ACTION_BLOCKED")
     ev:RegisterEvent("ADDON_ACTION_FORBIDDEN")
     ev:SetScript("OnEvent", function(_, event, addon, func)
+        -- Any addon: the game's red "Interface action failed because of an AddOn" doesn't say which one,
+        -- so keep the last 20 of everyone's in P13TweaksDB.blockedAny (addon, function, when, stack).
+        if P13TweaksDB then
+            P13TweaksDB.blockedAny = P13TweaksDB.blockedAny or {}
+            table.insert(P13TweaksDB.blockedAny, { when = date("%Y-%m-%d %H:%M:%S"), addon = tostring(addon),
+                event = event, func = tostring(func), combat = InCombatLockdown and InCombatLockdown() or nil,
+                stack = debugstack and debugstack(2, 12, 0) or nil })
+            while #P13TweaksDB.blockedAny > 20 do table.remove(P13TweaksDB.blockedAny, 1) end
+        end
         if addon ~= ADDON_NAME then return end
         local entry = { when = date("%Y-%m-%d %H:%M:%S"), event = event, func = tostring(func),
             version = ns.version, stack = debugstack and debugstack(2) or nil }

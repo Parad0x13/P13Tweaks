@@ -11,6 +11,8 @@ local ADDON_NAME, ns = ...
 -- A tab can also have `page = "<id>"`: after its sections, ns.customPages[id](page, y, width) draws the rest of
 -- the tab itself (y = where the sections ended). Such a tab shows even when it has no options of its own.
 local LAYOUT = {
+    -- icon: your own class's crest (Interface/Icons/ClassIcon_<class>, in the client's files; names aren't case-sensitive)
+    { name = "Character", icon = "Interface\\Icons\\ClassIcon_" .. (select(2, UnitClass("player")) or "Warrior"), page = "character", sections = {} },
     { name = "Character Progression", icon = "Interface\\Icons\\Achievement_Level_10", page = "charProgress", sections = {
         { "Reminders", { "charProgressNotify", "charProgressTooltip", "charProgressStatTags" } },
     } },
@@ -68,7 +70,6 @@ local SIDEBAR_W, CONTENT_W = 150, 470
 local TITLE_H, FOOTER_H = 40, 26
 local PADDING = 16               -- left margin of controls inside a tab
 local SCROLL_W = 24              -- right-hand strip kept free for a tab's scrollbar
-local SCREEN_MARGIN = 40         -- the window never gets taller than the screen minus this
 local ACCENT = { 0.2, 1, 0.6 }   -- same green as the chat prefix
 local BG = { 0.06, 0.06, 0.08, 0.96 }
 local SIDEBAR_BG = { 0.03, 0.03, 0.045, 0.9 }
@@ -574,13 +575,12 @@ function ns:CreateOptionsUI()
         buttons[i] = CreateTabButton(sidebar, tab, i, function() Select(i) end)
     end
 
-    local sideNeeded = math.max(8 + #tabs * 30 + 8, 560)   -- (560: room for the scrolling custom pages)
-    local wantH = TITLE_H + math.max(tallest, sideNeeded) + FOOTER_H + 2
-    -- never taller than the screen (the tabs scroll instead); re-checked on every open
+    -- 75% of the game window's height (tabs taller than that scroll); re-checked on every open
     -- in case the UI scale or resolution changed
+    local HEIGHT_FRACTION = 0.75
     local function FitHeight()
-        local screenH = UIParent:GetHeight() or wantH
-        f:SetHeight(math.max(300, math.min(wantH, screenH - SCREEN_MARGIN)))
+        local screenH = UIParent:GetHeight() or 800
+        f:SetHeight(math.max(300, math.floor(screenH * HEIGHT_FRACTION)))
     end
     f:SetWidth(SIDEBAR_W + CONTENT_W + 2)
     FitHeight()
