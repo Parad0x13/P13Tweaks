@@ -1477,6 +1477,38 @@ local function IsClassTrainer()
     return false
 end
 
+-- copy trainer service i's tooltip into s.tip = { {left, right, r, g, b}, ... } (and s.spellID if the game gives it)
+local scanTip
+local function TrainerTooltip(i, s)
+    local tip = {}
+    if C_TooltipInfo and C_TooltipInfo.GetTrainerService then
+        local data = C_TooltipInfo.GetTrainerService(i)
+        if data and data.lines then
+            if type(data.id) == "number" and data.id > 0 then s.spellID = data.id end
+            for _, ln in ipairs(data.lines) do
+                local c = ln.leftColor
+                tip[#tip + 1] = { ln.leftText or "", ln.rightText, c and c.r or 1, c and c.g or 1, c and c.b or 1 }
+            end
+        end
+    end
+    if #tip == 0 and GameTooltip.SetTrainerService then
+        scanTip = scanTip or CreateFrame("GameTooltip", "P13TweaksTrainerScanTip", UIParent, "GameTooltipTemplate")
+        scanTip:SetOwner(UIParent, "ANCHOR_NONE")
+        scanTip:SetTrainerService(i)
+        for n = 1, scanTip:NumLines() do
+            local L, R = _G["P13TweaksTrainerScanTipTextLeft" .. n], _G["P13TweaksTrainerScanTipTextRight" .. n]
+            local text = L and L:GetText()
+            if text then
+                local r, g, b = L:GetTextColor()
+                local right = R and R:IsShown() and R:GetText() or nil
+                tip[#tip + 1] = { text, right, r, g, b }
+            end
+        end
+        scanTip:Hide()
+    end
+    if #tip > 0 then s.tip = tip end
+end
+
 local lastTrainerRead = 0
 local function RecordTrainer(force)
     if recordingTrainer or not (GetNumTrainerServices and GetTrainerServiceInfo) then return end
@@ -1484,28 +1516,49 @@ local function RecordTrainer(force)
     if not force and GetTime() - lastTrainerRead < 1 then return end
     if not IsClassTrainer() then return end
     recordingTrainer, lastTrainerRead = true, GetTime()
-    -- list everything (learned and not-yet-learnable too), then put the window's filters back
+    -- list everything (learned and not-yet-learnable too), then put the window's filters back.
+    -- Forever's filters take true/false (a number errors); older clients took 1/0.
     local filters = {}
+    local function SetFilter(t, on)
+        if not pcall(SetTrainerServiceTypeFilter, t, on) then pcall(SetTrainerServiceTypeFilter, t, on and 1 or 0) end
+    end
     if GetTrainerServiceTypeFilter and SetTrainerServiceTypeFilter then
         for _, t in ipairs({ "available", "unavailable", "used" }) do
-            filters[t] = GetTrainerServiceTypeFilter(t)
-            SetTrainerServiceTypeFilter(t, 1)
+            local ok, v = pcall(GetTrainerServiceTypeFilter, t)
+            if ok then filters[t] = (v == true or v == 1); SetFilter(t, true) end
         end
     end
+    local KINDS = { available = true, unavailable = true, used = true, header = true }
     local list = {}
-    for i = 1, GetNumTrainerServices() do
-        local name, rank, kind = GetTrainerServiceInfo(i)
-        if name and kind and kind ~= "header" then
-            list[#list + 1] = {
-                name = name, rank = (rank and rank ~= "") and rank or nil, used = kind == "used",
-                level = GetTrainerServiceLevelReq and GetTrainerServiceLevelReq(i) or 0,
-                cost = GetTrainerServiceCost and GetTrainerServiceCost(i) or 0,
-            }
+    local ok = pcall(function()
+        for i = 1, GetNumTrainerServices() do
+            -- Forever: name, type, icon, level, rank, category; older clients: name, rank, type
+            local name, a, b, c, d = GetTrainerServiceInfo(i)
+            local kind, rank, level, icon
+            if KINDS[a] then kind, rank, level, icon = a, d, c, b else kind, rank = b, a end
+            if not icon and GetTrainerServiceIcon then icon = GetTrainerServiceIcon(i) end
+            if name and KINDS[kind] and kind ~= "header" then
+                if type(level) ~= "number" then
+                    level = GetTrainerServiceLevelReq and GetTrainerServiceLevelReq(i) or 0
+                end
+                local s = {
+                    name = name, rank = (type(rank) == "string" and rank ~= "") and rank or nil, used = kind == "used",
+                    level = level or 0, icon = icon,
+                    cost = GetTrainerServiceCost and GetTrainerServiceCost(i) or 0,
+                }
+                -- the trainer's hover text, kept so it can be shown away from the trainer (only for spells
+                -- still to learn: the ones you know already aren't listed)
+                if kind ~= "used" then pcall(TrainerTooltip, i, s) end
+                list[#list + 1] = s
+            end
         end
-    end
-    for t, v in pairs(filters) do SetTrainerServiceTypeFilter(t, (v == true or v == 1) and 1 or 0) end
+    end)
+    for t, v in pairs(filters) do SetFilter(t, v) end
     recordingTrainer = false
-    if #list > 0 then Picks().trainer = { list = list, at = UnitLevel("player"), t = time() } end
+    if ok and #list > 0 then
+        Picks().trainer = { list = list, at = UnitLevel("player"), t = time() }
+        if page and page:IsVisible() then Refresh() end
+    end
 end
 
 -- from the last visit: what you can learn now (not known, level reached), what comes next, total cost
@@ -1533,17 +1586,95 @@ local function TrainerOffer()
     return { now = now, cost = cost, nextLevel = nextLevel, soon = soon, at = rec.at }
 end
 
-local function SpellList(list, max)
-    local names = {}
-    for i = 1, math.min(#list, max) do
-        local s = list[i]
-        names[#names + 1] = "|cffffffff" .. s.name .. "|r" .. (s.rank and (" |cff9d9d9d(" .. s.rank .. ")|r") or "")
-    end
-    if #list > max then names[#names + 1] = ("|cff9d9d9d+%d more|r"):format(#list - max) end
-    return table.concat(names, ", ")
+local cls   -- { header, rows = { { label, text, button } }, note, spellRows, spellHeads }
+
+-- one spell drawn like a row of the class trainer window: 36px icon, name (GameFontNormal) with the rank
+-- under it, cost at the right (or "Requires level N" in red), and the trainer's own tooltip on hover
+local SPELL_ROW_H = 42
+local function SpellRow(i)
+    cls.spellRows = cls.spellRows or {}
+    local b = cls.spellRows[i]
+    if b then return b end
+    b = CreateFrame("Button", nil, content)
+    b:SetHeight(SPELL_ROW_H)
+    local hl = b:CreateTexture(nil, "HIGHLIGHT"); hl:SetAllPoints(); hl:SetColorTexture(1, 1, 1, 0.06)
+    b.icon = b:CreateTexture(nil, "ARTWORK")
+    b.icon:SetSize(36, 36); b.icon:SetPoint("LEFT", 2, 0)
+    b.name = b:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+    b.name:SetJustifyH("LEFT"); b.name:SetPoint("TOPLEFT", b.icon, "TOPRIGHT", 6, -3)
+    b.sub = b:CreateFontString(nil, "OVERLAY", "SystemFont_Shadow_Small")
+    b.sub:SetJustifyH("LEFT"); b.sub:SetPoint("TOPLEFT", b.name, "BOTTOMLEFT", 0, -4)
+    b.cost = b:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    b.cost:SetJustifyH("RIGHT"); b.cost:SetPoint("TOPRIGHT", -4, -6)
+    b:SetScript("OnEnter", function(self)
+        local s = self.spell
+        if not s then return end
+        GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+        if s.tip then
+            for _, ln in ipairs(s.tip) do
+                if ln[2] and ln[2] ~= "" then
+                    GameTooltip:AddDoubleLine(ln[1], ln[2], ln[3], ln[4], ln[5], 1, 1, 1)
+                else
+                    GameTooltip:AddLine(ln[1], ln[3], ln[4], ln[5], true)
+                end
+            end
+        elseif s.spellID then
+            GameTooltip:SetSpellByID(s.spellID)
+        else
+            GameTooltip:SetText(s.name, 1, 1, 1)
+            if s.rank then GameTooltip:AddLine(s.rank, 0.6, 0.6, 0.6) end
+            GameTooltip:AddLine("Visit your trainer again to see its full description here.", 0.6, 0.6, 0.6, true)
+        end
+        GameTooltip:Show()
+    end)
+    b:SetScript("OnLeave", function() GameTooltip:Hide() end)
+    cls.spellRows[i] = b
+    return b
 end
 
-local cls   -- { header, rows = { { label, text, button } }, note }
+local function SpellHead(i)
+    cls.spellHeads = cls.spellHeads or {}
+    local h = cls.spellHeads[i]
+    if h then return h end
+    h = content:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    h:SetJustifyH("LEFT")
+    cls.spellHeads[i] = h
+    return h
+end
+
+-- lay out a row's spell list from y at x; returns the y below it
+local function PlaceSpells(items, x, y, w)
+    local nr, nh = 0, 0
+    for _, it in ipairs(items or {}) do
+        if it.spell then
+            nr = nr + 1
+            local b, s = SpellRow(nr), it.spell
+            b.spell = s
+            b:ClearAllPoints(); b:SetPoint("TOPLEFT", x, y); b:SetWidth(w)
+            b.icon:SetTexture(s.icon or 134400)   -- (question-mark icon if none was saved)
+            b.icon:SetDesaturated(it.tooLow and true or false)
+            b.name:SetText(s.name)
+            if it.tooLow then b.name:SetTextColor(1, 0.25, 0.25) else b.name:SetTextColor(1, 0.82, 0) end
+            b.sub:SetText(s.rank or "")
+            if it.tooLow then
+                b.cost:SetText(("|cffff4040Requires level %d|r"):format(s.level or 0))
+            else
+                b.cost:SetText((s.cost or 0) > 0 and Money(s.cost) or "")
+            end
+            b:Show()
+            y = y - SPELL_ROW_H
+        else
+            nh = nh + 1
+            local h = SpellHead(nh)
+            h:ClearAllPoints(); h:SetPoint("TOPLEFT", x, y - 6); h:SetWidth(w)
+            h:SetText(it.head); h:Show()
+            y = y - (h:GetStringHeight() or 12) - 8
+        end
+    end
+    for j = nr + 1, #(cls.spellRows or {}) do cls.spellRows[j]:Hide(); cls.spellRows[j].spell = nil end
+    for j = nh + 1, #(cls.spellHeads or {}) do cls.spellHeads[j]:Hide() end
+    return y
+end
 
 local function ClassRow(i)
     local r = cls.rows[i]
@@ -1582,10 +1713,7 @@ local function RefreshClass(y)
     if (s.unspent or 0) > 0 then
         summary = summary .. ("  -  |cffffd200%d talent point%s to spend|r"):format(s.unspent, s.unspent == 1 and "" or "s")
     end
-    local offerNow = TrainerOffer()
-    if offerNow then
-        if #offerNow.now > 0 then summary = summary .. ("  -  |cffffd200%d to train|r"):format(#offerNow.now) end
-    elseif s.trainerDue then
+    if not TrainerOffer() and s.trainerDue then
         summary = summary .. "  -  |cffffd200trainer|r"
     end
     local folded
@@ -1620,25 +1748,38 @@ local function RefreshClass(y)
     if s.stats then rows[#rows + 1] = { "Best stats", s.stats } end
     local offer = TrainerOffer()
     local trainerText
+    local trainerSpells
     if offer then
+        -- the spells themselves are drawn below this text as trainer-window rows (see SpellRow)
+        trainerSpells = {}
         if #offer.now > 0 then
-            trainerText = ("|cffffd200%d to learn now|r%s:\n"):format(#offer.now, offer.cost > 0 and (" for " .. Money(offer.cost)) or "")
-                .. SpellList(offer.now, 12)
+            trainerText = ""
+            for _, sp in ipairs(offer.now) do trainerSpells[#trainerSpells + 1] = { spell = sp } end
         else
             trainerText = "|cff4dff66Nothing new to learn right now.|r"
         end
         if offer.nextLevel then
-            trainerText = trainerText .. ("\n|cff9d9d9dAt level %d:|r "):format(offer.nextLevel) .. SpellList(offer.soon, 6)
+            trainerSpells[#trainerSpells + 1] = { head = ("|cff9d9d9dAt level %d:|r"):format(offer.nextLevel) }
+            for _, sp in ipairs(offer.soon) do trainerSpells[#trainerSpells + 1] = { spell = sp, tooLow = true } end
         end
-        trainerText = trainerText .. ("\n|cff9d9d9d(from your last trainer visit, at level %d)|r"):format(offer.at or 0)
+        trainerSpells[#trainerSpells + 1] = { head = ("|cff9d9d9d(from your last trainer visit, at level %d)|r"):format(offer.at or 0) }
     else
         trainerText = (s.trainerDue and "|cffffd200New spells are likely waiting|r - you've levelled since your last visit."
             or "Probably up to date.")
             .. "\n|cff9d9d9dTalk to your class trainer once and P13 will list exactly what you can learn.|r"
     end
-    rows[#rows + 1] = { "Trainer", trainerText,
+    rows[#rows + 1] = { "Trainer", trainerText, spells = trainerSpells,
         button = { "Mark", { "Mark nearest class trainer", "Puts the map waypoint on the closest " .. (className or "class") .. " trainer." },
                    function() if ns.GuideToNpc then ns.GuideToNpc("CLASS", (className or "Class") .. " trainer") end end } }
+    if token == "HUNTER" then
+        rows[#rows + 1] = { "Pet trainer", "",
+            button = { "Mark", { "Mark nearest pet trainer", "Puts the map waypoint on the closest pet trainer." },
+                       function()
+                           if ns.GuideToNpc and not ns.GuideToNpc("PET", "Pet trainer") then
+                               ns:Print("No pet trainer found for your faction in QuestieDB.")
+                           end
+                       end } }
+    end
 
     -- the class's own supplies
     if token == "HUNTER" then
@@ -1671,8 +1812,10 @@ local function RefreshClass(y)
     cls.note:SetShown(not folded)
     if folded then
         for _, r in ipairs(cls.rows) do r.label:Hide(); r.text:Hide(); r.button:Hide() end
+        PlaceSpells(nil)
         return y
     end
+    local spellItems
     for i, row in ipairs(rows) do
         local r = ClassRow(i)
         r.label:ClearAllPoints(); r.label:SetPoint("TOPLEFT", 4, y - 4)
@@ -1689,7 +1832,12 @@ local function RefreshClass(y)
         end
         r.label:Show(); r.text:Show()
         y = y - math.max((r.text:GetStringHeight() or 12) + 8, row.button and 24 or 18)
+        if row.spells then
+            spellItems = row.spells
+            y = PlaceSpells(row.spells, 90, y + 2, contentW - 90 - 4) - 6
+        end
     end
+    if not spellItems then PlaceSpells(nil) end
     for j = #rows + 1, #cls.rows do local r = cls.rows[j]; r.label:Hide(); r.text:Hide(); r.button:Hide() end
     cls.note:ClearAllPoints(); cls.note:SetPoint("TOPLEFT", 4, y - 2); cls.note:SetWidth(contentW - 8)
     cls.note:SetText(REAGENTS[token] and "Reagent levels are classic knowledge, not yet confirmed for WoW Forever." or "")

@@ -68,6 +68,13 @@ events:SetScript("OnEvent", function(self, event, arg1)
         P13TweaksDB.priorityTarget, P13TweaksDB.priorityTargetQuestInfo = nil, nil  -- removed quest target key
         P13TweaksDB.priorityTargetNames, P13TweaksDB.priorityTargetQuests = nil, nil
         P13TweaksDB.tileTestLog, P13TweaksDB.flightDebugLog, P13TweaksDB.taxiDebug = nil, nil, nil  -- removed test/debug logs
+        -- removed foliage test slider: put back the graphics settings it had turned down
+        if type(P13TweaksDB.foliageSaved) == "table" then
+            for cvar, v in pairs(P13TweaksDB.foliageSaved) do
+                if SetCVar then pcall(SetCVar, cvar, tostring(v)) end
+            end
+        end
+        P13TweaksDB.foliageSaved, P13TweaksDB.foliageTest = nil, nil
         P13TweaksDB.mapDragLog = nil
         P13TweaksDB.questShareButton = nil  -- removed quest-log button
         P13TweaksDB.mapCenterButton, P13TweaksDB.mapCenterKey = nil, nil  -- removed map Center button (middle-click does it)
