@@ -156,6 +156,82 @@ MarkAt = function(c, itemName, note)
 end
 
 ---------------------------------------------------------------------------
+-- Nearest herb bag seller ("Mark closest Herb Bag Vendor" in the portrait menu, /p13 herbbag):
+-- herb bags (item class 1 Container, subclass 2 Herb Bag) that QuestieDB lists a vendor for,
+-- keeping only the biggest ones (most slots). Read once in small steps so the game doesn't stutter.
+---------------------------------------------------------------------------
+local HERB_BAG = 2
+local herbBags, herbScanning   -- { {id, ilvl}, ... } of vendor-sold herb bags
+
+-- slot count from the item's tooltip ("24 Slot Herb Bag"), or nil if the game hasn't loaded it yet
+local function BagSlots(id)
+    if not (C_TooltipInfo and C_TooltipInfo.GetItemByID) then return end
+    local ok, data = pcall(C_TooltipInfo.GetItemByID, id)
+    if not (ok and data and data.lines) then return end
+    for _, l in ipairs(data.lines) do
+        local n = l.leftText and l.leftText:match("(%d+) Slot")
+        if n then return tonumber(n) end
+    end
+end
+
+local function MarkHerbBagSeller()
+    if herbBags then
+        if #herbBags == 0 then
+            ns:Print("|cffffd200No vendor sells herb bags (QuestieDB) - tailors make them. Try the Auction House.|r")
+            if ns.GuideToNpc then ns.GuideToNpc("AUCTION", "Auction House") end
+            return
+        end
+        -- the biggest: most slots (from the tooltip), item level when the slot count isn't known
+        local bestSlots, bestIlvl = 0, 0
+        for _, b in ipairs(herbBags) do
+            b.slots = b.slots or BagSlots(b.id)
+            if (b.slots or 0) > bestSlots then bestSlots = b.slots end
+            if b.ilvl > bestIlvl then bestIlvl = b.ilvl end
+        end
+        local ids = {}
+        for _, b in ipairs(herbBags) do
+            if (bestSlots > 0 and b.slots == bestSlots) or (bestSlots == 0 and b.ilvl == bestIlvl) then
+                ids[#ids + 1] = b.id
+            end
+        end
+        MarkVendor(ids, "Herb bag")
+        ns:Print("|cffffd200Bigger herb bags often need reputation with the seller's faction.|r")
+        return
+    end
+    local lib = _G.LibQuestieDB
+    if not (lib and lib.Item and lib.Item.GetAllIds and lib.Item.Get) then
+        ns:Print("Vendor locations need the QuestieDB addon."); return
+    end
+    if herbScanning then return end
+    herbScanning = true
+    ns:Print("Looking up herb bag sellers...")
+    local ids, Get, list, i = lib.Item.GetAllIds(), lib.Item.Get, {}, 1
+    local function Step()
+        local stop = math.min(i + 999, #ids)
+        for j = i, stop do
+            local id = ids[j]
+            local _, cls = pcall(Get, id, "class")
+            if cls == 1 then
+                local _, sc = pcall(Get, id, "subClass")
+                local okV, vendors = pcall(Get, id, "vendors")
+                if sc == HERB_BAG and okV and type(vendors) == "table" and #vendors > 0 then
+                    local _, ilvl = pcall(Get, id, "itemLevel")
+                    list[#list + 1] = { id = id, ilvl = tonumber(ilvl) or 0 }
+                    if C_Item and C_Item.RequestLoadItemDataByID then pcall(C_Item.RequestLoadItemDataByID, id) end
+                end
+            end
+        end
+        i = stop + 1
+        if i <= #ids then C_Timer.After(0, Step); return end
+        herbBags, herbScanning = list, false
+        C_Timer.After(0.5, MarkHerbBagSeller)   -- a moment for the bags' tooltips (slot counts) to load
+    end
+    Step()
+end
+ns.MarkHerbBagSeller = MarkHerbBagSeller
+ns:RegisterCommand("herbbag", "waypoint to the nearest vendor who sells the biggest herb bag", MarkHerbBagSeller)
+
+---------------------------------------------------------------------------
 -- Saved pick (per character)
 ---------------------------------------------------------------------------
 

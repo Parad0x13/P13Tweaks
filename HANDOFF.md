@@ -1,4 +1,9 @@
-# P13Tweaks – Handoff (2026-11-28, v0.31.83)
+# P13Tweaks – Handoff (2026-11-29, v0.31.86)
+
+## v0.31.84-86 (2026-11-29) - nearest herb bag seller, command only. NOT tested in game.
+- Asked for "right-click portrait -> closest bag seller". 0.31.84 added "Mark closest Bag Vendor" (plain bags, container subclass 0); 0.31.85 changed it to herb bags, biggest only; 0.31.86 **removed it from the portrait menu on request**. What remains: `/p13 herbbag` (Character.lua `MarkHerbBagSeller`, exported as `ns.MarkHerbBagSeller`).
+- How: one paced scan of `LibQuestieDB.Item.GetAllIds()` (1000/frame) for class 1 / subClass 2 items with a `vendors` list; keeps the most slots (parsed "(%d+) Slot" from `C_TooltipInfo.GetItemByID`, item level if unknown), then reuses `MarkVendor` (nearest friendly seller + map waypoint). Prints a reputation reminder. No vendor-sold herb bag -> says tailors make them and marks the nearest Auction House (`ns.GuideToNpc("AUCTION")`).
+- Unknown: whether any vendor sells herb bags on Forever (classic ones were tailor-made). QuestieDB data is baked CBOR in TOC metadata, not readable offline from the Lua files.
 
 ## v0.31.75-83 (2026-11-28) - Character > Class trainer list fixed and redone as trainer-window rows; hunter pet trainer Mark. NOT tested in game.
 - **Trainer list never filled (bug)**: Forever's trainer API is the modern one (verified from the client's `Blizzard_TrainerUI/Mainline/Blizzard_TrainerUI.lua` via casc_named.py): `GetTrainerServiceInfo(i)` = name, **type**, icon, reqLevel, rank(subText), category; `SetTrainerServiceTypeFilter(type, bool)` takes **booleans** (we passed 1/0 -> error inside pcall -> `recordingTrainer` stuck true, nothing ever saved; user's WTF had no `charSupplies[..].trainer`). `RecordTrainer` now detects the signature (2nd return is a type string), sets filters with bool (falls back to 1/0), wraps the read in pcall and always resets the flag. Class-trainer detection itself was fine (`charProgressTrainer` had Dvalin = 8).
