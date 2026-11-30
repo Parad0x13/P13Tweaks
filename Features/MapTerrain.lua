@@ -2,7 +2,8 @@
 -- Draws the game's own minimap terrain tiles (the same pictures the minimap uses) over the
 -- painted continent and zone maps of Kalimdor and the Eastern Kingdoms, and Forever's
 -- Zephras Isle (its own world, instance 2991), and the game's maps of the open-air dungeons and raids
--- in ns.TerrainDungeons. Any world in ns.TerrainTiles works. Only tiles in view are
+-- in ns.TerrainDungeons, and Undercity's map from the minimap pictures of the city building (ns.TerrainCities).
+-- Any world in ns.TerrainTiles works. Only tiles in view are
 -- loaded, so it stays smooth while you zoom and pan. Pins (quests, flight points, trainers...)
 -- sit on top as usual, since the tiles use the same world coordinates.
 --
@@ -52,13 +53,16 @@ end
 -- Eastern Kingdoms continent or zone map we have tiles for, or the game's map of one of the
 -- open-air dungeons/raids in ns.TerrainDungeons (option mapTerrainDungeons).
 local MAP_TYPE_DUNGEON = Enum and Enum.UIMapType and Enum.UIMapType.Dungeon or 4
--- Cities that lie UNDER the ground: the terrain tiles are a view from above, so on their own map they show
--- only the surface (Undercity = the Ruins of Lordaeron). These keep the game's painted map of the city.
+-- Cities that lie UNDER the ground: the terrain tiles are a view from above, so on their own map they'd show
+-- only the surface (Undercity = the Ruins of Lordaeron). Their map is drawn from the minimap pictures of the
+-- city building instead (ns.TerrainCities, see DrawCity); without that data they keep the game's painted map.
 local UNDERGROUND_CITY = { [1458] = true }   -- Undercity
 local function Bounds(mapID)
     if boundsCache[mapID] ~= nil then return boundsCache[mapID] end
     local result = false
-    if UNDERGROUND_CITY[mapID] then boundsCache[mapID] = false; return false end
+    if UNDERGROUND_CITY[mapID] and not (ns.TerrainCities and ns.TerrainCities[mapID]) then
+        boundsCache[mapID] = false; return false
+    end
     local info = C_Map.GetMapInfo and C_Map.GetMapInfo(mapID)
     local dungeon = info and info.mapType == MAP_TYPE_DUNGEON
     if info and (info.mapType == MAP_TYPE_CONTINENT or info.mapType == MAP_TYPE_ZONE or dungeon)
@@ -112,7 +116,8 @@ local function Segments(mapID)
     local info = C_Map.GetMapInfo and C_Map.GetMapInfo(mapID)
     local b = Bounds(mapID)
     if b then
-        local result = { { b = b, ox = 0, oy = 0, kx = 1 / (b.left - b.right), ky = 1 / (b.top - b.bottom) } }
+        local result = { { b = b, ox = 0, oy = 0, kx = 1 / (b.left - b.right), ky = 1 / (b.top - b.bottom),
+            city = ns.TerrainCities and ns.TerrainCities[mapID] } }   -- (an underground city: its own pictures only)
         -- A continent map also draws the OTHER continents next to it (the view can be panned past the map's
         -- edge, and they were visible a moment ago on the world map): each placed through the world map.
         local parentID = info and info.mapType == MAP_TYPE_CONTINENT and info.parentMapID
@@ -199,8 +204,38 @@ local function SetPaintedShown(shown)
         for pin in WorldMapFrame:EnumeratePinsByTemplate("MapExplorationPinTemplate") do Hide(pin, not shown) end
     end
 end
+-- An underground city (seg.city = ns.TerrainCities[map]): every minimap picture of the city building, placed by
+-- its centre in world yards. A picture's columns run north and its rows run west to east, so it is drawn turned a
+-- quarter: the texture corners given are the frame's top-left, bottom-left, top-right, bottom-right. Lower floors
+-- have lower sublevels and are drawn first. Keyed by -file ID (never clashes with a terrain tile's key).
+local function DrawCity(seg, wanted, child, W, H)
+    local b = seg.b
+    local alpha = Alpha()
+    for _, p in ipairs(seg.city) do
+        local id, cx, cy, ew, nsy, sub = p[1], p[2], p[3], p[4], p[5], p[6]
+        local key = -id
+        wanted[key] = true
+        local t = tilesInUse[key]
+        if not t then
+            t = AcquireTexture()
+            t:SetTexture(id)
+            tilesInUse[key] = t
+        end
+        local u0 = seg.ox + (b.left - (cy + ew / 2)) * seg.kx
+        local v0 = seg.oy + (b.top - (cx + nsy / 2)) * seg.ky
+        t:ClearAllPoints()
+        t:SetPoint("TOPLEFT", child, "TOPLEFT", u0 * W, -v0 * H)
+        t:SetSize(ew * seg.kx * W, nsy * seg.ky * H)
+        t:SetDrawLayer("BORDER", sub)
+        t:SetBlendMode("BLEND")
+        t:SetTexCoord(1, 0, 0, 0, 1, 1, 0, 1)
+        t:SetAlpha(alpha)
+    end
+end
+
 -- Draw one continent's tiles (seg, see Segments) that are in view; marks what it uses in `wanted`.
 local function DrawSegment(seg, wanted, sc, child, W, H, scale)
+    if seg.city then return DrawCity(seg, wanted, child, W, H) end
     local b = seg.b
     -- Map fraction (0-1) covered by one tile, and where tile column/row 0 would start.
     local du = TILE_YARDS * seg.kx
@@ -255,6 +290,7 @@ local function DrawSegment(seg, wanted, sc, child, W, H, scale)
                     t:SetPoint("TOPLEFT", child, "TOPLEFT", x0 * W, -y0 * H)
                     t:SetSize((x1 - x0) * W + pad, (y1 - y0) * H + pad)
                     t:SetBlendMode("BLEND")   -- (a pooled tile may have been drawn differently before)
+                    t:SetDrawLayer("BORDER", 0)   -- (... or been a city picture)
                     t:SetTexCoord((x0 - u0) / du, (x1 - u0) / du, (y0 - v0) / dv, (y1 - v0) / dv)
                     t:SetAlpha(alpha)
                 end
@@ -393,7 +429,7 @@ ns:RegisterOption({
     numberKey = "mapTerrainAlpha",
     numberDefault = 100,
     min = 10, max = 100, step = 5,
-    tooltip = "Kalimdor and Eastern Kingdoms continent and zone maps, and the map of the whole world, show the real terrain (the same pictures the minimap uses) instead of the painted map, so zooming in and out looks like one detailed map. Lower the opacity to let the painted map show through. Open-air dungeons and raids get it too (see the next option); other dungeons and worlds keep the normal map.",
+    tooltip = "Kalimdor and Eastern Kingdoms continent and zone maps, and the map of the whole world, show the real terrain (the same pictures the minimap uses) instead of the painted map, so zooming in and out looks like one detailed map. Undercity's map shows the city itself, built from the minimap's own pictures of it. Lower the opacity to let the painted map show through. Open-air dungeons and raids get it too (see the next option); other dungeons and worlds keep the normal map.",
     default = true,
     onChange = function() Refresh(true) end,
 })
@@ -610,6 +646,35 @@ ns:RegisterCommand("mapinfo", "record which world a map belongs to (temporary, f
     table.insert(log, "done")
     for _, line in ipairs(log) do ns:Print(line) end
 end)
+
+-- TEMPORARY diagnostic for a future dungeon map: Forever has no game map (uiMap) for any dungeon, so a dungeon
+-- map would have to place you itself. Does UnitPosition give your position inside an instance? While you're in
+-- one, every 5 s (when it changes) save it to P13TweaksDB.dungeonPosLog (last 30); read after a /reload.
+do
+    local f, since, last = CreateFrame("Frame"), 0, nil
+    f:SetScript("OnUpdate", function(_, elapsed)
+        since = since + elapsed
+        if since < 5 then return end
+        since = 0
+        local inInstance, kind = IsInInstance()
+        if not inInstance or not P13TweaksDB then return end
+        local ok, y, x, z, inst = pcall(UnitPosition, "player")
+        local function S(v)
+            if issecretvalue and issecretvalue(v) then return "secret" end
+            return type(v) == "number" and ("%.1f"):format(v) or tostring(v)
+        end
+        local rec = ("%s | %s %s | pos ok=%s y=%s x=%s z=%s inst=%s | best map %s | map shown %s | indoors %s"):format(
+            date("%Y-%m-%d %H:%M:%S"), tostring(GetInstanceInfo and GetInstanceInfo() or "?"), tostring(kind),
+            tostring(ok), S(y), S(x), S(z), S(inst), tostring(C_Map.GetBestMapForUnit("player")),
+            tostring(WorldMapFrame and WorldMapFrame:GetMapID()), tostring(IsIndoors and IsIndoors()))
+        local key = rec:sub(22)
+        if key == last then return end
+        last = key
+        P13TweaksDB.dungeonPosLog = P13TweaksDB.dungeonPosLog or {}
+        table.insert(P13TweaksDB.dungeonPosLog, rec)
+        while #P13TweaksDB.dungeonPosLog > 30 do table.remove(P13TweaksDB.dungeonPosLog, 1) end
+    end)
+end
 
 local loader = CreateFrame("Frame")
 loader:RegisterEvent("PLAYER_LOGIN")

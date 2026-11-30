@@ -56,14 +56,18 @@ local function Restore()
     local here = C_Map.GetBestMapForUnit("player")
     local info = here and C_Map.GetMapInfo(here)
     local zoneType = Enum and Enum.UIMapType and Enum.UIMapType.Zone or 3
+    -- In combat, don't switch maps: our SetMapID makes the game blame us when its own map pins set up which
+    -- clicks pass through (SetPropagateMouseClicks / SetPassThroughButtons are combat-locked) and it skips
+    -- that. The map opens on Blizzard's pick (your zone) instead; zoom and pan are still put back.
+    local inCombat = InCombatLockdown and InCombatLockdown()
     if info and info.mapType and info.mapType > zoneType then
-        if WorldMapFrame:GetMapID() ~= here then WorldMapFrame:SetMapID(here) end
+        if not inCombat and WorldMapFrame:GetMapID() ~= here then WorldMapFrame:SetMapID(here) end
         return
     end
 
     -- Same zone as when closed: reopen the map you were looking at.
     -- Changed zones: keep the map Blizzard picked (your new zone), but still keep the zoom.
-    if s.playerMap == C_Map.GetBestMapForUnit("player") and WorldMapFrame:GetMapID() ~= s.mapID then
+    if not inCombat and s.playerMap == C_Map.GetBestMapForUnit("player") and WorldMapFrame:GetMapID() ~= s.mapID then
         WorldMapFrame:SetMapID(s.mapID)  -- note: changing map resets zoom, so zoom after
     end
 

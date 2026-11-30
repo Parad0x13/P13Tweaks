@@ -10,10 +10,13 @@ What it does (read-only on the game folder, needs only Python 3 and the game ins
   2. reads the encoding + root files of that build from the local CASC storage (<WoW>/Data/data);
   3. reads each world's .wdt (azeroth, kalimdor, 2991) and takes, for every tile the world has terrain for
      (MAIN chunk, flag 1), the minimap picture file ID from the MAID chunk (field 7).
+  4. for each underground city in CITIES (Undercity): reads the city building's WMO (group boxes, WMO id), where
+     its map tile places it (obj0 MODF), and its minimap pictures (WMOMinimapTexture.db2), and writes each picture's
+     world position as ns.TerrainCities.
 So the output holds exactly the tiles this client has - no listfile guessing, no tiles from other versions.
 The three .wdt file data IDs below come from the community listfile (github.com/wowdev/wow-listfile).
 """
-import os, re, struct, sys, zlib, glob
+import os, re, struct, sys, zlib, glob, math
 
 WOW = os.environ.get("WOW_DIR", r"C:\Program Files (x86)\World of Warcraft")
 PRODUCT = "wowf"
@@ -45,6 +48,17 @@ DUNGEONS = {
     2999: (7255103, "Ruins of Lordaeron"),
 }
 WDT.update({w: v[0] for w, v in DUNGEONS.items()})
+# Cities that lie UNDER the ground (the terrain tiles only show the surface above them). Drawn instead from the
+# game's own minimap pictures of the city building (WMO): the minimap uses these indoors.
+#   game map (uiMap) -> name, world, WMO file data id, a map tile (col, row) whose obj0 file places the WMO.
+# The placed Undercity is Forever's newer copy (world/wmo/autogen-names/undercity/20736.wmo, WMO id 20736), not
+# the classic world/wmo/lorderon/undercity/undercity.wmo; same 216 groups.
+CITIES = {
+    1458: ("Undercity", 0, 7675285, (31, 28)),
+}
+WMO_MINIMAP_DB2 = 1323241   # dbfilesclient/wmominimaptexture.db2: group, block x, block y (+256), picture, WMO id
+WMO_PX_PER_YARD = 2         # a WMO minimap picture is 2 pixels per yard; blocks of 256 px (128 yards)
+WORLD_HALF = 17066.666666   # ADT placement coordinates -> world: worldX = WORLD_HALF - pos.z, worldY = WORLD_HALF - pos.x
 OUT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "Features", "MapTerrainData.lua")
 
 HEADER = """-- P13Tweaks data: file IDs of the game's minimap terrain tiles, for MapTerrain.lua.
@@ -62,6 +76,16 @@ ns.TerrainDungeons = {
 %s}
 
 ns.TerrainTiles = {
+"""
+
+
+CITY_HEADER = """
+-- Underground cities, drawn on their own game map (uiMap) from the minimap pictures of the city building
+-- (WMOMinimapTexture.db2 + the WMO's group boxes + where the world's map tile places it). One row per picture:
+-- { file ID, centre world X (north), centre world Y (west), east-west yards, north-south yards, draw sublevel }.
+-- A picture's columns run north and its rows west to east, so it is drawn turned a quarter (see MapTerrain.lua).
+-- Lower floors have lower sublevels and are drawn first.
+ns.TerrainCities = {
 """
 
 
@@ -175,6 +199,114 @@ def wdt_tiles(b):
     return tiles
 
 
+def chunk_dict(b):
+    """first chunk of each kind in a chunked file (tags stored reversed)."""
+    ch, p = {}, 0
+    while p + 8 <= len(b):
+        tag = b[p:p + 4][::-1].decode("latin1")
+        size = struct.unpack_from("<I", b, p + 4)[0]
+        ch.setdefault(tag, b[p + 8:p + 8 + size])
+        p += 8 + size
+    return ch
+
+
+def wmo_minimap_rows(b):
+    """WMOMinimapTexture.db2 (WDC5) -> [(group, block x, block y, picture file id, WMO id)].
+    Only what this table uses: plain / bitpacked / pallet fields, an id list and the WMO id as relationship data."""
+    assert b[:4] == b"WDC5", "WMOMinimapTexture.db2 is no longer WDC5 - generator needs updating"
+    p = 136
+    rec_count, field_count, rec_size = struct.unpack_from("<3I", b, p)
+    flags = struct.unpack_from("<H", b, p + 36)[0]
+    total_fields, _bp, _lc, _fsi, common_size, pallet_size, nsec = struct.unpack_from("<7I", b, p + 40)
+    assert not flags & 1 and common_size == 0, "WMOMinimapTexture.db2 layout changed - generator needs updating"
+    p += 68
+    secs = []
+    for _ in range(nsec):
+        secs.append((struct.unpack_from("<Q", b, p)[0],) + struct.unpack_from("<8I", b, p + 8))
+        p += 40
+    p += field_count * 4
+    fsi = [struct.unpack_from("<HHIIIII", b, p + 24 * i) for i in range(total_fields)]
+    p += 24 * total_fields
+    pal = {}
+    for i, (_o, _s, add, stype, _1, _2, _3) in enumerate(fsi):
+        if stype in (3, 4):
+            pal[i] = struct.unpack_from("<%dI" % (add // 4), b, p)
+            p += add
+        assert stype in (0, 1, 3, 5), "WMOMinimapTexture.db2 field storage changed - generator needs updating"
+    out = []
+    for tact, foff, nrec, strsize, _end, idsize, relsize, offidcount, copycount in secs:
+        if nrec == 0:
+            continue
+        recs = b[foff:foff + nrec * rec_size]
+        if tact and not any(recs[:64]):
+            continue   # encrypted section this client can't read
+        q = foff + nrec * rec_size + strsize + idsize + copycount * 8 + offidcount * 6
+        rel = {}
+        if relsize:
+            for k in range(struct.unpack_from("<I", b, q)[0]):
+                fk, ri = struct.unpack_from("<II", b, q + 12 + k * 8)
+                rel[ri] = fk
+        for r in range(nrec):
+            bits = int.from_bytes(recs[r * rec_size:(r + 1) * rec_size] + b"\0" * 8, "little")
+            vals = []
+            for i, (off, size, _a, stype, _1, v2, _3) in enumerate(fsi):
+                if stype == 0:
+                    vals.append((bits >> off) & ((1 << size) - 1))
+                elif stype == 3:
+                    vals.append(pal[i][(bits >> off) & ((1 << v2) - 1)])
+                else:
+                    v = (bits >> off) & ((1 << v2) - 1)
+                    if stype == 5 and v & (1 << (v2 - 1)):
+                        v -= 1 << v2
+                    vals.append(v)
+            group, bx, by, fid = vals[:4]
+            out.append((group, bx, by - 256, fid, rel.get(r)))
+    return out
+
+
+def city_pieces(read_many, minimap_rows, world_wdt, wmo_fid, tile):
+    """The city's minimap pictures placed in the world: [(file id, centre X, centre Y, east-west yards,
+    north-south yards, draw sublevel -8..7)] (X = north, Y = west, as UnitPosition)."""
+    def read_fid(fid):
+        return read_many([fid]).get(fid)
+    wmo = chunk_dict(read_fid(wmo_fid))
+    wmo_id = struct.unpack_from("<I", wmo["MOHD"], 32)[0]
+    mogi = wmo["MOGI"]
+    groups = [struct.unpack_from("<I6f", mogi, i * 32) for i in range(len(mogi) // 32)]
+    # where the world's map tile places this WMO (MODF; flag 0x8 = name is a file data id)
+    maid = struct.unpack("<%dI" % (4096 * 8), chunk_dict(world_wdt)["MAID"])
+    col, row = tile
+    modf = chunk_dict(read_fid(maid[(row * 64 + col) * 8 + 1])).get("MODF", b"")
+    place = None
+    for k in range(len(modf) // 64):
+        e = struct.unpack_from("<II3f3f", modf, k * 64)
+        if e[0] == wmo_fid and struct.unpack_from("<H", modf, k * 64 + 56)[0] & 0x8:
+            place = e
+    assert place, "WMO %d not placed in map tile %s" % (wmo_fid, tile)
+    ox, oy = WORLD_HALF - place[4], WORLD_HALF - place[2]   # world X (north), Y (west) of the WMO origin
+    # yaw 180 = the WMO's x axis points north and its y axis west; turn by what is left over
+    eps = math.radians(180 - place[6])
+    ce, se = math.cos(eps), math.sin(eps)
+    mine = [r for r in minimap_rows if r[4] == wmo_id]
+    assert mine, "no minimap pictures for WMO id %d" % wmo_id
+    # draw order: lower floors first (by the top of each group's box), spread over the 16 texture sublevels
+    tops = sorted({round(groups[g][6], 1) for g, *_ in mine})
+    level = {t: -8 + (i * 16) // len(tops) for i, t in enumerate(tops)}
+    pics = {}
+    blps = read_many([r[3] for r in mine])
+    for group, bx, by, fid, _w in mine:
+        b = blps.get(fid)
+        assert b and b[:4] == b"BLP2", "city picture %d not in the client" % fid
+        w, h = struct.unpack_from("<II", b, 12)
+        _f, x0, y0, _z0, _x1, _y1, z1 = groups[group]
+        # picture column 0 / bottom row = the group box's low x / low y corner; right = +x, up = +y
+        lx = x0 + bx * 128 + w / WMO_PX_PER_YARD / 2
+        ly = y0 + by * 128 + h / WMO_PX_PER_YARD / 2
+        cx, cy = ox + lx * ce + ly * se, oy + ly * ce - lx * se
+        pics[fid] = (fid, cx, cy, h / WMO_PX_PER_YARD, w / WMO_PX_PER_YARD, level[round(z1, 1)])
+    return sorted(pics.values(), key=lambda p: (p[5], p[0]))
+
+
 def main():
     build_key, version = product_build()
     cfg = {}
@@ -203,6 +335,21 @@ def main():
         items = sorted(tiles.items())
         for i in range(0, len(items), 8):
             out.append(", ".join("[%d]=%d" % kv for kv in items[i:i + 8]) + ",\n")
+        out.append("},\n")
+    out.append("}\n")
+
+    def read_many(fids):
+        c = root_ckeys(root, set(fids))
+        e = encoding_lookup(enc, list(c.values()))
+        return {f: read_ekey(idx, e[c[f]].hex()) for f in fids if f in c and c[f] in e and e[c[f]][:9] in idx}
+    rows = wmo_minimap_rows(read_many([WMO_MINIMAP_DB2])[WMO_MINIMAP_DB2])
+    out.append(CITY_HEADER)
+    for ui_map, (name, world, wmo_fid, tile) in CITIES.items():
+        pieces = city_pieces(read_many, rows, read_many([WDT[world]])[WDT[world]], wmo_fid, tile)
+        print("%s: %d city pictures" % (name, len(pieces)))
+        out.append("[%d] = {   -- %s\n" % (ui_map, name))
+        for p in pieces:
+            out.append("{%d, %.2f, %.2f, %g, %g, %d},\n" % p)
         out.append("},\n")
     out.append("}\n")
     text = "".join(out)
