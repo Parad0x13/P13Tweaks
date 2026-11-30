@@ -1,4 +1,11 @@
-# P13Tweaks – Handoff (2026-11-30, v0.31.90)
+# P13Tweaks – Handoff (2026-11-30, v0.31.91)
+
+## v0.31.91 (2026-11-30) - pet bar blocked in combat: SlotReady no longer hooks the shared Cooldown methods. NOT tested in game.
+User screenshot: "the game blocked PetActionButton10:SetShown() / PetActionBarButtonContainer10:SetShown() (ADDON_ACTION_BLOCKED)".
+- Saved stack (blockedLog, 08:14:41, in combat): BONUSACTIONBUTTON1 keybind -> PetActionButtonDown -> CastPetAction -> PET_BAR_UPDATE fired synchronously -> PetActionBarMixin:OnEvent -> Update() -> UpdateShownButtons (Blizzard_ActionBar/Shared/ActionBar.lua:210/213) -> all 10 buttons + containers SetShown blocked, blamed on P13Tweaks. CastPetAction itself was NOT blocked, so the taint entered inside Update(), whose only addon-touched step is UpdateCooldowns -> CooldownFrame_Set -> cooldown:SetCooldown/Clear.
+- Suspected cause: SlotReady did `hooksecurefunc(getmetatable(cooldown).__index, "SetCooldown"/"Clear"/...)` on the Cooldown method table every cooldown in the game shares, installed at login even with no squares marked (Dvalin has no pet squares marked). Replaced it with per-square HookScript OnShow (start) / OnHide (end, ignored if IsShown() is still true = the bar was hidden) / OnCooldownDone, only on marked squares.
+- Blizzard sources read via `python tools/casc_named.py <outdir> "Interface/AddOns/Blizzard_ActionBar/Shared/PetActionBar.lua" ".../ActionBar.lua"` (writes flat names like Interface_AddOns_..._PetActionBar.lua).
+- To verify in game: pet abilities in combat give no blocked message; Dvalin's ActionButton6 / MultiBarBottomLeftButton6 still ding (/p13 squares debug saves the log).
 
 ## v0.31.90 (2026-11-30) - dungeon maps: investigation + position diagnostic. Nothing drawn yet.
 User asked for dungeon maps from the minimap pictures (like Undercity).

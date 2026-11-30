@@ -5,8 +5,8 @@
 -- How (no cooldown numbers needed): WoW Forever hides cooldown numbers from addons in combat
 -- ("secret" values), so instead we watch each marked square's own cooldown animation. The game's
 -- action button code (Blizzard_ActionBar\Shared\ActionButton.lua, read from the client) calls
--- cooldown:SetCooldown() while the square is cooling down and cooldown:Clear() when it isn't, and the
--- animation fires OnCooldownDone when it runs out. We time, with our own clock, how long each run lasted:
+-- cooldown:SetCooldown() while the square is cooling down (the animation shows) and cooldown:Clear()
+-- when it isn't (it hides), and the animation fires OnCooldownDone when it runs out. We time, with our own clock, how long each run lasted:
 -- longer than the global cooldown = the spell's own cooldown just ended -> ding. The global cooldown
 -- (1.5 s) after every spell is shorter than that, so it never dings.
 -- A run only dings if the square still holds the same thing it held when the run started (so dragging
@@ -102,18 +102,24 @@ local function OnEnd(cd, how)
     if ding then Ding() end
 end
 
--- One hook on the shared Cooldown methods covers every square (cheap: one table lookup per call).
-local hooked = false
-local function HookCooldowns(sample)
-    if hooked or not sample then return end
-    local mt = getmetatable(sample)
-    local methods = mt and mt.__index
-    if type(methods) ~= "table" then return end
+-- Only the marked squares' own cooldown animations are watched, through their OnShow / OnHide /
+-- OnCooldownDone scripts (HookScript). The animation shows itself when a cooldown starts and hides
+-- when it ends or is cleared. (This used to hook the shared Cooldown methods that every cooldown in
+-- the game uses; on Forever that tainted the pet bar: pressing a pet ability in combat got all ten pet
+-- buttons' SetShown blocked, "the game blocked PetActionButton10:SetShown()".)
+local hooked = false   -- (for /p13 squares debug: true once any square is being watched)
+local function HookSquare(e)
+    if e.doneHooked then return end
+    e.doneHooked = true
     hooked = true
-    for _, m in ipairs({ "SetCooldown", "SetCooldownDuration", "SetCooldownUNIX", "SetCooldownFromDurationObject" }) do
-        if methods[m] then hooksecurefunc(methods, m, OnStart) end
-    end
-    if methods.Clear then hooksecurefunc(methods, "Clear", function(cd) OnEnd(cd, "cleared") end) end
+    local cd = e.button.cooldown
+    cd:HookScript("OnShow", OnStart)
+    cd:HookScript("OnHide", function(self)
+        -- The whole bar being hidden also hides the animation (IsShown is still true then): not an end.
+        if self:IsShown() then return end
+        OnEnd(self, "cleared")
+    end)
+    cd:HookScript("OnCooldownDone", function(self) OnEnd(self, "done") end)
 end
 
 local function FindButtons()
@@ -125,7 +131,6 @@ local function FindButtons()
             if b and b.cooldown then table.insert(buttons, { name = name, button = b }) end
         end
     end
-    if buttons[1] then HookCooldowns(buttons[1].button.cooldown) end
 end
 
 -- Marked squares: small green dot in the top-left corner (option slotReadyMarks).
@@ -157,10 +162,7 @@ local function Apply()
         local on = sq[e.name] and true or false
         if on and not watch[cd] then
             watch[cd] = { name = e.name, button = e.button, active = false }
-            if not e.doneHooked then
-                e.doneHooked = true
-                cd:HookScript("OnCooldownDone", function(self) OnEnd(self, "done") end)
-            end
+            HookSquare(e)
             -- (one already cooling is picked up by the game's next cooldown update - every cast
             -- sends one - and timed from then; starting it here could ding for an idle square)
         elseif not on then
