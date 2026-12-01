@@ -620,7 +620,9 @@ if Menu and Menu.ModifyMenu then
     Menu.ModifyMenu("MENU_UNIT_SELF", function(_, root)
         if not ns:Get("classTrainerMenu") then return end
         root:CreateDivider()
-        -- (Class trainer and hunter ammo vendor: the Mark buttons in /p13 > Character > Class.)
+        -- Class trainer is also a Mark button in /p13 > Character > Class; kept here too on request.
+        -- (Hunter ammo vendor: only in Character > Class.)
+        root:CreateButton("Mark closest " .. (UnitClass("player") or "Class") .. " Trainer", GuideToClassTrainer)
         root:CreateButton("Mark closest Vendor (to sell)", GuideToVendor)
         root:CreateButton("|TInterface\\Icons\\INV_Letter_15:14:14:0:0|t Mark closest Mailbox", GuideToMailbox)
         root:CreateButton("|TInterface\\Minimap\\Tracking\\Auctioneer:14:14:0:0|t Mark closest Auction House", GuideToAuctionHouse)
@@ -668,7 +670,7 @@ ns:RegisterOption({
     key = "classTrainerMenu",
     type = "toggle",
     label = "\"Mark closest...\" items when right-clicking your portrait",
-    tooltip = "Adds \"Mark closest Vendor (to sell)\" (nearest NPC who buys your items, not mount sellers), \"Mark closest Mailbox\", \"Mark closest Auction House\", \"Mark closest Bank\", \"Mark closest Weapon Master\" (with a choice of weapon; only in games that still have weapon skills) and a \"Mark closest Profession Trainer\" submenu listing every profession (ones you haven't learned are greyed, but still work - handy for learning a new one or helping someone else) to the menu you get by right-clicking your own portrait. Each puts a waypoint on the nearest matching NPC (needs QuestieDB). For a profession you know it looks for a trainer who teaches your next rank.\n\nClass trainer and hunter ammo vendor: use the Mark buttons in the Character tab.",
+    tooltip = "Adds \"Mark closest <your class> Trainer\", \"Mark closest Vendor (to sell)\" (nearest NPC who buys your items, not mount sellers), \"Mark closest Mailbox\", \"Mark closest Auction House\", \"Mark closest Bank\", \"Mark closest Weapon Master\" (with a choice of weapon; only in games that still have weapon skills) and a \"Mark closest Profession Trainer\" submenu listing every profession (ones you haven't learned are greyed, but still work - handy for learning a new one or helping someone else) to the menu you get by right-clicking your own portrait. Each puts a waypoint on the nearest matching NPC (needs QuestieDB). For a profession you know it looks for a trainer who teaches your next rank.\n\nThe class trainer is also a Mark button in the Character tab; the hunter ammo vendor is only there.",
     default = true,
 })
 

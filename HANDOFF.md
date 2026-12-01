@@ -1,4 +1,7 @@
-# P13Tweaks – Handoff (2026-11-30, v0.31.91)
+# P13Tweaks – Handoff (2026-12-01, v0.31.92)
+
+## v0.31.92 (2026-12-01) - "Mark closest <Class> Trainer" back in the portrait right-click menu
+- User asked for it back in the portrait menu even though Character > Class also has it. ProfCap.lua `MENU_UNIT_SELF` now starts with it (label uses `UnitClass("player")`, calls `GuideToClassTrainer`). Hunter ammo vendor stays Character-tab only. Option tooltip updated. Not tested in game.
 
 ## v0.31.91 (2026-11-30) - pet bar blocked in combat: SlotReady no longer hooks the shared Cooldown methods. NOT tested in game.
 User screenshot: "the game blocked PetActionButton10:SetShown() / PetActionBarButtonContainer10:SetShown() (ADDON_ACTION_BLOCKED)".
