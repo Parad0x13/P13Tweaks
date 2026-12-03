@@ -1,4 +1,7 @@
-# P13Tweaks – Handoff (2026-12-01, v0.31.92)
+# P13Tweaks – Handoff (2026-12-03, v0.31.101)
+
+## v0.31.101 (2026-12-03) - Professions header no longer shows the grey "Name level/max" summary
+- User: the dropdown already shows each profession, so the header text was redundant. `RefreshProfs` (Character.lua) now calls `profs.header:Place(y)` with no summary (Place shows "" for nil). Other section headers keep their summaries. Not tested in game.
 
 ## v0.31.92 (2026-12-01) - "Mark closest <Class> Trainer" back in the portrait right-click menu
 - User asked for it back in the portrait menu even though Character > Class also has it. ProfCap.lua `MENU_UNIT_SELF` now starts with it (label uses `UnitClass("player")`, calls `GuideToClassTrainer`). Hunter ammo vendor stays Character-tab only. Option tooltip updated. Not tested in game.

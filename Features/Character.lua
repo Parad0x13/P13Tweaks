@@ -1301,10 +1301,9 @@ local function RefreshProfs(y)
         if sa ~= sb then return sa < sb end
         return a.name < b.name
     end)
-    local parts = {}
-    for _, p in ipairs(list) do parts[#parts + 1] = p.name .. " " .. p.level .. "/" .. p.max end
+    -- no header summary: the section itself already shows each profession's skill
     local folded
-    folded, y = profs.header:Place(y, #list > 0 and table.concat(parts, "  -  ") or "none learned")
+    folded, y = profs.header:Place(y)
     profs.note:SetShown(not folded)
     if folded then
         for _, b in ipairs(profs.blocks) do for _, w in ipairs(b.all) do w:Hide() end end
