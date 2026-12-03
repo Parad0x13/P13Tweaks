@@ -468,6 +468,45 @@ Personal quality-of-life addon for **WoW Forever** (`P13Tweaks.toc`, interface 1
 - **VendorSellAll** (`Features/VendorSellAll.lua`, option `vendorSellAll`, /p13 > Towns > Vendor): with a vendor window open, Ctrl + right-click a bag item sells every other
   stack of that itemID (<= 12 stacks in total, the vendor Buyback size), 0.08 s apart, via `GLOBAL_MOUSE_DOWN` + `C_Container.UseContainerItem`; the clicked stack is sold by the
   game's own right-click. Bag/slot of the button found via GetBagID/GetBag/parent ID. UNTESTED in game (bag addons like Bagnon may not expose bag/slot).
+  - **v0.31.93 fix (user report: it sold bag items when Ctrl + right-clicking a VENDOR item):** the old SlotOf climbed up to 3 parents and took ANY
+    frame ID + parent ID in range as bag/slot, so merchant/action buttons were read as "bag 0, slot N". Now only `ContainerFrame%d+Item%d+` buttons or
+    buttons with GetBagID/GetBag count, never anything named Merchant* or inside MerchantFrame; Ctrl ALONE (no Shift/Alt); nothing more is sold unless the
+    clicked stack actually left its slot (empty or locked after 0.15 s); each queued slot is re-checked for the same itemID right before selling.
+  - **v0.31.94 visual hint:** a hidden `watch` frame runs (0.05 s throttle) only between MERCHANT_SHOW and MERCHANT_CLOSED. With Ctrl alone held over a
+    sellable bag item, every stack that would be sold (same `FindOtherStacks` order as SellRest, <= 12) gets an orange ADD-blend border + gold coin
+    overlay (hovered one redder), and the tooltip gets "Ctrl + right-click: sell N stacks (M items) for <money>". Other stacks are located only among
+    default `ContainerFrame%d+Item%d+` buttons; with a bag addon only the hovered button is marked. Releasing Ctrl clears marks and re-runs the owner's OnEnter.
+  - **v0.31.95 (user: "the visual is dancing on the screen, and it doesn't work"):** the tooltip line made the tooltip jump (the game rebuilds bag
+    tooltips constantly; we AddLine+Show'd after each clear) -> REMOVED; the text is now its own small backdrop label under the hovered button.
+    "Doesn't work": Ctrl + right-click is a MODIFIED click, so the game most likely never sold the clicked stack, and the v0.31.93 "clicked stack
+    must have left" gate then sold nothing. Now if the clicked stack is still there after 0.15 s we sell it ourselves as stack 1 (safety now rests
+    on the strict SlotOf). Diagnostics in `P13TweaksDB.vendorSellLog` (last 30: click / sell / hint / "ctrl held, no hint" with the frame name).
+    UNTESTED in game: if still broken, read that log from WTF.
+- **VendorBuyMany** (v0.31.96, `Features/VendorBuyMany.lua`, option `vendorBuyMany`, /p13 > Towns > Vendor; .toc changed -> full game restart):
+  Shift + click a vendor item goes past one stack. Read from the client (Vanilla + Mainline MerchantFrame.lua/.xml via tools/casc_named.py): the
+  button's OnClick calls global `MerchantItemButton_OnModifiedClick`, which opens StackSplitFrame with maxStack = min(stack size, affordable).
+  We hooksecurefunc it, raise `StackSplitFrame.maxStack` to min(affordable, vendor stock, BagRoom incl. quivers via item family) rounded to
+  whole bundles, enable RightButton, and wrap the button's `SplitStack` once (`p13OrigSplit`): split > GetMerchantItemMaxStack -> BuyMany =
+  stack-sized BuyMerchantItem calls 0.3 s apart (stops if vendor closes / page changes / money short); >= 150 g asks via StaticPopup
+  P13TWEAKS_BUYMANY. Items with extended (token/currency) cost or refund prompt are left alone. "Cost: ... (up to N)" fontstring under the box.
+  Mists client's own code NOT checked (not in the Forever CASC). UNTESTED in game.
+  - **v0.31.97 (user: "doesn't go past the cap, and hard to type in - can't select numbers with the mouse"):** dropped raising
+    StackSplitFrame.maxStack entirely. Now when the game opens StackSplitFrame for a vendor button (owner == btn), we Hide it and show our own
+    `P13TweaksBuyManyBox` (UISpecialFrames): InputBoxTemplate numeric EditBox (real text field, mouse select, highlight on focus), Max button,
+    "Cost:" / error line (bundle multiple, over max), Buy/Cancel, Enter = Buy. Hook attached at load AND on MERCHANT_SHOW (in case the global
+    wasn't there yet - suspected reason v0.31.96 never raised the cap). Diagnostics in `P13TweaksDB.vendorBuyLog`. UNTESTED in game.
+  - **v0.31.98 (user: Shift + left-click doesn't open the box):** log showed the hook fires and the game's box opens
+    (`shift-click: index 3, game box opened true, extended cost false`) but OpenBox returned false -> MostYouCanBuy got 0. Suspect
+    C_MerchantFrame.GetItemInfo on Forever (numAvailable 0 instead of -1, or no price). ItemInfo now prefers GetMerchantItemInfo (what the
+    Vanilla UI uses), OpenBox never offers less than the game's own StackSplitFrame.maxStack, runs in pcall, and logs "box: ..." values.
+    Also confirmed from vendorSellLog: Ctrl + right-click bulk sell WORKS with Bagnon (BagnonContainerItemN, GetBag path).
+  - **v0.31.99 (user screenshot see.png: still the game's box on Mild Spices, Cooking Supplier):** saved log ended 00:54, i.e. before v0.31.98
+    existed, so unclear whether .98 was tested. Now OpenBox always opens (falls back to one stack if no limit could be worked out); any
+    failure prints in chat "Bulk buy box couldn't open (...)" and logs; tab/extended-cost skips are logged too. UNTESTED in game.
+  - **v0.31.100 ROOT CAUSE (log: "skipped: item has a token/currency cost or refund prompt" on Hot Spices):** Forever runs the MAINLINE
+    MerchantFrame, which sets `itemButton.showNonrefundablePrompt = not C_MerchantFrame.IsMerchantItemRefundable(index)` - true for nearly
+    every ordinary item (Vanilla sets it to isHeirloom = false). The skip now checks only real extended cost (API extendedCost / btn.extendedCost).
+    Note Forever's tabs Merchant / Buyback / Scrap - also Mainline. UNTESTED in game.
 - **Cooking profit was built and then removed on request** (user moved it into TSM): v0.16.x scanned the Cooking window, listed recipes by vendor-sell minus ingredient cost, showed unlearned
   recipes with skill requirement. Findings worth keeping about THIS client (WoW Forever): it uses the MODERN profession API - no `TRADE_SKILL_UPDATE` event, no `GetNumTradeSkills`/`GetItemInfo`
   globals (use `C_Item.GetItemInfo`); recipes come from `C_TradeSkillUI.GetAllRecipeIDs/GetRecipeInfo/GetRecipeSchematic(id,false)` (`reagentSlotSchematics`, reagentType 1 = required);

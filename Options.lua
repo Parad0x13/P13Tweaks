@@ -46,7 +46,7 @@ local LAYOUT = {
         { "Townsfolk", { "minimapTownsfolk", "worldmapTownsfolk" } },
         { "Portrait menu", { "classTrainerMenu" } },
         { "Bags", { "bagMiddleSort", "bagQuestIcon" } },
-        { "Vendor", { "vendorSellAll" } },
+        { "Vendor", { "vendorSellAll", "vendorBuyMany" } },
     } },
     { name = "Professions", icon = "Interface\\Icons\\INV_Pick_02", sections = {
         { "Skill", { "profCap" } },
