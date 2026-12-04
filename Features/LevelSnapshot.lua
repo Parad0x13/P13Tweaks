@@ -101,6 +101,38 @@ local function Reputations()
     return out
 end
 
+-- Your stats right now, for checking the gear weights against Forever's real numbers (how much crit a point
+-- of Agility or Intellect gives, what a point of crit rating is worth): compare two of these taken with one
+-- item swapped. Every value read with pcall - not every API exists on every client.
+local function Num(fn, ...)
+    if type(fn) ~= "function" then return nil end
+    local ok, v = pcall(fn, ...)
+    return ok and type(v) == "number" and v or nil
+end
+local function Stats()
+    local _, classFile = UnitClass("player")
+    local s = { t = time(), level = UnitLevel("player"), class = classFile, gear = {} }
+    for i, k in ipairs({ "str", "agi", "sta", "int", "spi" }) do
+        local ok, base, stat = pcall(UnitStat, "player", i)
+        if ok then s[k], s[k .. "Base"] = stat, base end
+    end
+    s.crit, s.rangedCrit = Num(GetCritChance), Num(GetRangedCritChance)
+    s.spellCrit = Num(GetSpellCritChance, 2)   -- 2 = Holy; schools differ only by talents
+    s.dodge, s.parry, s.hit = Num(GetDodgeChance), Num(GetParryChance), Num(GetHitModifier)
+    s.critRating = Num(GetCombatRating, CR_CRIT_RANGED or 10)
+    s.critPctFor10Rating = Num(GetCombatRatingBonusForCombatRatingValue, CR_CRIT_MELEE or 9, 10)
+    local ok, b, pos, neg = pcall(UnitRangedAttackPower, "player")
+    if ok and b then s.rap = b + (pos or 0) + (neg or 0) end
+    ok, b, pos, neg = pcall(UnitAttackPower, "player")
+    if ok and b then s.ap = b + (pos or 0) + (neg or 0) end
+    s.hp, s.mana = Num(UnitHealthMax, "player"), Num(UnitPowerMax, "player", 0)
+    for slot = 1, 19 do
+        local link = GetInventoryItemLink("player", slot)
+        if link then s.gear[slot] = link:match("%[(.-)%]") or link end
+    end
+    return s
+end
+
 local function Save()
     if type(P13TweaksDB.levelSnapshot) ~= "table" then P13TweaksDB.levelSnapshot = {} end
     local map = C_Map.GetBestMapForUnit and C_Map.GetBestMapForUnit("player")
@@ -124,6 +156,21 @@ local function Save()
         completed = completed, log = log,
         professions = Professions(), reputations = Reputations(),
     }
+    -- stats, kept across snapshots (last 20, all characters) so two can be compared with an item swapped
+    local okS, stats = pcall(Stats)
+    if okS and stats then
+        stats.char = CharKey()
+        if type(P13TweaksDB.statChecks) ~= "table" then P13TweaksDB.statChecks = {} end
+        table.insert(P13TweaksDB.statChecks, stats)
+        while #P13TweaksDB.statChecks > 20 do table.remove(P13TweaksDB.statChecks, 1) end
+        ns:Print(("Stats saved: %.2f%% ranged crit, %.2f%% melee crit, %d Agility (gloves: %s)."):format(
+            stats.rangedCrit or 0, stats.crit or 0, stats.agi or 0, stats.gear[10] or "none"))
+    end
+    -- the leveling plan the addon has made for this character right now, to compare against
+    if ns.LevelPlanDump then
+        local ok, plan = pcall(ns.LevelPlanDump)
+        P13TweaksDB.levelSnapshot[CharKey()].plan = ok and plan or { error = tostring(plan) }
+    end
     ns:Print(("Snapshot saved: level %d, %d completed quests, %d in your quest log. /reload (or log out) to write it to disk.")
         :format(UnitLevel("player"), #completed, #log))
     if ns.optionsFrame and ns.optionsFrame:IsShown() and ns.RefreshOptions then pcall(ns.RefreshOptions, ns) end

@@ -461,14 +461,21 @@ local EQUIP_PATTERNS = {
     { "^Equip: %+(%d+) ranged Attack Power", "ITEM_MOD_RANGED_ATTACK_POWER_SHORT" },
     { "^Equip: Increases attack power by (%d+)", "ITEM_MOD_ATTACK_POWER_SHORT" },
     { "^Equip: %+(%d+) Attack Power", "ITEM_MOD_ATTACK_POWER_SHORT" },
-    { "^Equip: Improves your chance to get a critical strike by (%d+)%%", "ITEM_MOD_CRIT_RATING_SHORT" },
-    { "^Equip: Improves your chance to hit by (%d+)%%", "ITEM_MOD_HIT_RATING_SHORT" },
+    -- (percentages: Forever writes them "1.0%", so the number may have a decimal point)
+    { "^Equip: Improves your chance to get a critical strike by ([%d%.]+)%%", "ITEM_MOD_CRIT_RATING_SHORT" },
+    { "^Equip: Improves your chance to hit by ([%d%.]+)%%", "ITEM_MOD_HIT_RATING_SHORT" },
     { "^Equip: Restores (%d+) mana per 5 sec", "ITEM_MOD_MANA_REGENERATION_SHORT" },
     { "^Equip: Restores (%d+) health per 5 sec", "ITEM_MOD_HEALTH_REGEN_SHORT" },
     { "^Equip: Increases damage and healing done by magical spells and effects by up to (%d+)", "ITEM_MOD_SPELL_POWER_SHORT" },
     { "^Equip: Increases healing done by spells and effects by up to (%d+)", "ITEM_MOD_SPELL_HEALING_DONE_SHORT" },
-    { "^Equip: Increases your chance to dodge an attack by (%d+)%%", "ITEM_MOD_DODGE_RATING_SHORT" },
+    { "^Equip: Increases your chance to dodge an attack by ([%d%.]+)%%", "ITEM_MOD_DODGE_RATING_SHORT" },
     { "^Equip: Increased Defense %+(%d+)", "ITEM_MOD_DEFENSE_SKILL_RATING_SHORT" },
+}
+-- Stats the weights count per 1% (not per rating point) -> the game's combat rating index for them.
+local PERCENT_STATS = {
+    ITEM_MOD_CRIT_RATING_SHORT = CR_CRIT_MELEE or 9,
+    ITEM_MOD_HIT_RATING_SHORT = CR_HIT_MELEE or 6,
+    ITEM_MOD_DODGE_RATING_SHORT = CR_DODGE or 3,
 }
 local textBonusCache = {}
 local function TextBonuses(link)
@@ -498,7 +505,17 @@ local function Score(link, w, equipLoc, parts)
     local all = {}
     for k, v in pairs(stats) do if type(v) == "number" then all[k] = v end end
     for k, v in pairs(TextBonuses(link)) do
-        if not all[k] then all[k] = v end   -- only if the game didn't list it already
+        -- only if the game didn't list it already - except the percentages: GetItemStats gives crit / hit /
+        -- dodge as RATING points (e.g. 14 for "1.0%"), while the weights are per 1%, so the tooltip's own
+        -- percentage wins (Fletcher's Gloves' 1% crit was counted as 14% and beat everything)
+        if not all[k] or PERCENT_STATS[k] then all[k] = v end
+    end
+    -- a percentage stat the tooltip didn't spell out: turn the rating into % (the game knows the rate)
+    for k, idx in pairs(PERCENT_STATS) do
+        if all[k] and not TextBonuses(link)[k] and GetCombatRatingBonusForCombatRatingValue then
+            local okR, pct = pcall(GetCombatRatingBonusForCombatRatingValue, idx, all[k])
+            if okR and type(pct) == "number" and pct > 0 then all[k] = pct end
+        end
     end
     local s = 0
     local _, token = UnitClass("player")
@@ -654,7 +671,31 @@ local SAME_TIER = {   -- stats that count as the same thing for the tiers
 }
 local TAG_MARK = "|cff01ff01|r"   -- invisible marker so a line is never tagged twice
 
-local function StatTier(key, w, build)
+-- How much one set of weights values a stat, per point, next to that set's main stat (0 = not at all).
+local function ShareOfMain(w, key, k)
+    local v = w[key] or w[k] or 0
+    if v <= 0 then return 0 end
+    local main = 0
+    for _, mk in ipairs({ "ITEM_MOD_AGILITY_SHORT", "ITEM_MOD_STRENGTH_SHORT", "ITEM_MOD_INTELLECT_SHORT", "ITEM_MOD_SPELL_POWER_SHORT" }) do
+        main = math.max(main, w[mk] or 0)
+    end
+    return main > 0 and v / main or 1
+end
+
+local StatTierMain   -- (below)
+-- "useless" only when none of your talent trees gets anything from the stat: spell damage on a Feral
+-- druid still helps Moonfire and Healing Touch (Balance / Restoration value it), so that's "a little".
+local function StatTier(key, w, build, groups)
+    local tier = StatTierMain(key, w, build)
+    if tier ~= "useless" then return tier end
+    local k = SAME_TIER[key] or key
+    for _, g in ipairs(groups or {}) do
+        if g.w and ShareOfMain(g.w, key, k) >= 0.15 then return "little" end
+    end
+    return tier
+end
+
+StatTierMain = function(key, w, build)
     local k = SAME_TIER[key] or key
     local listed = build and build.stats
     if listed then
@@ -690,7 +731,7 @@ local function TagStatLines(tooltip)
     if not ns:Get("charProgressStatTags") then return end
     local name = tooltip.GetName and tooltip:GetName()
     if not name then return end
-    local w, build = TipWeights()
+    local w, build, groups = TipWeights()
     if not (w and next(w)) then return end
     for i = 2, tooltip:NumLines() do
         local fs = _G[name .. "TextLeft" .. i]
@@ -704,7 +745,7 @@ local function TagStatLines(tooltip)
                     if text:match(p[1]) then key = p[2]; break end
                 end
             end
-            if key then fs:SetText(text .. TIER_TEXT[StatTier(key, w, build)] .. TAG_MARK) end
+            if key then fs:SetText(text .. TIER_TEXT[StatTier(key, w, build, groups)] .. TAG_MARK) end
         end
     end
 end
@@ -819,7 +860,10 @@ TreeVerdict = function(link, loc, slots, w, why, later)
     end
     if worst <= 0 then return GREEN_T .. "P13: upgrade over your " .. slotName .. later .. "|r", "up" end
     local pct = math.floor((score / worst - 1) * 100 + 0.5)
-    if pct >= 3 then
+    if pct >= 200 then
+        -- yours has next to nothing this tree uses: "+2321%" says nothing, so no number
+        return GREEN_T .. ("P13: big upgrade - your %s has almost nothing for this%s|r"):format(slotName, later), "up"
+    elseif pct >= 3 then
         return GREEN_T .. ("P13: upgrade +%d%% over your %s%s|r"):format(pct, slotName, later), "up"
     elseif pct > -3 then
         return GREY_T .. ("P13: about the same as your %s (%+d%%)%s|r"):format(slotName, pct, later), "same"

@@ -21,12 +21,11 @@ local function CharKey()
     return (name or "?") .. "-" .. realm
 end
 
--- Per-character saved bits: goal, style, and trainers opened (name -> highest level you were then).
+-- Per-character saved bits: goal and style.
 local function Me()
     if type(P13TweaksDB.levelPlanChars) ~= "table" then P13TweaksDB.levelPlanChars = {} end
     local c = P13TweaksDB.levelPlanChars[CharKey()]
-    if not c then c = { trained = {} }; P13TweaksDB.levelPlanChars[CharKey()] = c end
-    c.trained = c.trained or {}
+    if not c then c = {}; P13TweaksDB.levelPlanChars[CharKey()] = c end
     return c
 end
 
@@ -83,29 +82,20 @@ local function Progress(q, lineText)
     return #parts > 0 and table.concat(parts, ", ") or nil
 end
 
-local function SpellKnown(id)
-    if IsPlayerSpell and IsPlayerSpell(id) then return true end
-    if IsSpellKnown and IsSpellKnown(id) then return true end
-    return false
-end
-
--- Highest level you've opened one of your class trainers at.
-local function TrainedLevel()
-    local best = 0
-    for _, level in pairs(Me().trained) do
-        if type(level) == "number" and level > best then best = level end
-    end
-    return best
-end
-
 local function TaskDone(t)
     if t.kind == "accept" then return OnQuest(t.q) or QuestDone(t.q) end
     if t.kind == "turnin" then return QuestDone(t.q) end
     if t.kind == "complete" then return QuestDone(t.q) or QuestReady(t.q) end
     if t.kind == "level" then return UnitLevel("player") >= t.level end
-    if t.kind == "train" then
-        if t.spell and SpellKnown(t.spell) then return true end
-        return TrainedLevel() >= (t.level or 1)   -- any class trainer of yours counts
+    if t.kind == "travel" or t.kind == "hearth" then
+        local map = C_Map.GetBestMapForUnit and C_Map.GetBestMapForUnit("player")
+        local pos = map and C_Map.GetPlayerMapPosition(map, "player")
+        if not pos then return false end   -- on the zeppelin / in a loading screen
+        local px, py = pos:GetXY()
+        local c, w = C_Map.GetWorldPosFromMapPos(map, CreateVector2D(px, py))
+        if c == t.cont then return true end   -- arrived
+        -- hearthed: you're at the inn
+        return t.kind == "hearth" and w and math.sqrt((w.x - t.wx) ^ 2 + (w.y - t.wy) ^ 2) < 250 or false
     end
     return false
 end
@@ -156,25 +146,28 @@ local function WorldPos(map, x, y)
     if w then return c, w.x, w.y end
 end
 
-local function PlayerWorld()
-    local map = C_Map.GetBestMapForUnit and C_Map.GetBestMapForUnit("player")
-    local pos = map and C_Map.GetPlayerMapPosition(map, "player")
-    if not pos then return end
-    local x, y = pos:GetXY()
-    return WorldPos(map, x * 100, y * 100)
-end
-
 -- Asks LevelPlanQuests for quest steps from where you are; the result arrives later (Update runs again).
 -- Not keyed on position or level: walking and levelling up mustn't reshuffle the plan. quest.gen goes up
 -- when it should be worked out again (see Update and the events).
-local quest = { key = nil, steps = nil, endState = nil, minutes = nil, working = false, err = nil, gen = 0, planned = {} }
+local quest = { key = nil, steps = nil, endState = nil, minutes = nil, working = false, err = nil, gen = 0, planned = {},
+                readySeen = {} }   -- quests in your log that were already finished when the plan was made
+
+-- Quests in your log with every objective done.
+local function ReadyInLog()
+    local out = {}
+    if not (C_QuestLog and C_QuestLog.GetNumQuestLogEntries and C_QuestLog.GetInfo) then return out end
+    for i = 1, C_QuestLog.GetNumQuestLogEntries() do
+        local info = C_QuestLog.GetInfo(i)
+        local q = info and not info.isHeader and info.questID
+        if q and q > 0 and QuestReady(q) then out[q] = true end
+    end
+    return out
+end
 local function QuestSteps(from)
     local key = table.concat({ from.goal, from.cont or "?", quest.gen }, ":")
     if quest.key == key then return quest.steps, quest.working, quest.err, quest.endState, quest.minutes end
     quest.key, quest.steps, quest.endState, quest.minutes, quest.err, quest.working = key, nil, nil, nil, nil, true
     if not ns.GenerateQuestPlan then quest.working, quest.err = false, "the quest planner didn't load"; return end
-    from.milestones = Milestones()
-    from.trainedLevel = TrainedLevel()
     from.profQuests = ns:Get("levelPlanProfQuests") and true or false
     ns.GenerateQuestPlan(from, function(steps, endState, minutes)
         if quest.key ~= key then return end   -- settings changed meanwhile
@@ -185,6 +178,7 @@ local function QuestSteps(from)
             for _, s in ipairs(steps) do
                 for _, t in ipairs(s.tasks) do if t.q then quest.planned[t.q] = true end end
             end
+            quest.readySeen = ReadyInLog()
         else
             quest.err = endState
         end
@@ -202,7 +196,6 @@ local function GrindSteps(from)
     if grind.key == key then return grind.steps, grind.working, grind.err, grind.minutes end
     grind.key, grind.steps, grind.minutes, grind.err, grind.working = key, nil, nil, nil, true
     if not ns.GenerateGrindPlan then grind.working, grind.err = false, "the plan generator didn't load"; return end
-    from.milestones = Milestones()
     ns.GenerateGrindPlan(from, function(steps, minutes)
         if grind.key ~= key then return end   -- settings changed meanwhile
         grind.working = false
@@ -212,49 +205,164 @@ local function GrindSteps(from)
     return nil, true
 end
 
--- Top-up: when a step's only thing left is training at a level you don't have yet (e.g. a drop never
--- came and its quests' XP is missing), mob lines from where you stand to that level, shown above it.
-local topup = { key = nil, tasks = nil, working = false }
-local function TopUpTasks(level)
-    local c, wx, wy = PlayerWorld()
-    if not c then return end
-    local key = table.concat({ UnitLevel("player"), level, c }, ":")
-    if topup.key == key then return topup.tasks end
-    topup.key, topup.tasks, topup.working = key, nil, true
-    if not ns.GenerateGrindPlan then return end
-    ns.GenerateGrindPlan({ level = UnitLevel("player"), xp = UnitXP("player"),
-        rested = GetXPExhaustion and GetXPExhaustion() or 0, cont = c, wx = wx, wy = wy, goal = level, noTrain = true },
-        function(steps)
-            if topup.key ~= key then return end
-            topup.working = false
-            local tasks = {}
-            for _, s in ipairs(steps or {}) do
-                for _, t in ipairs(s.tasks) do if t.kind == "level" and t.at then tasks[#tasks + 1] = t end end
-            end
-            topup.tasks = tasks
-            Update()
-        end)
+---------------------------------------------------------------------------
+-- Other continents: the quest plan is also worked out from the far end of each zeppelin / boat you can
+-- take (QuestieDB's zeppelin masters and shipmasters), and with your hearthstone if your inn is in a city.
+-- The whole trip is timed (walk to the dock, ~4 min wait and ride) and the faster way to the goal wins.
+---------------------------------------------------------------------------
+
+local CROSSING_S = 240      -- seconds: waiting for the zeppelin / boat and the ride
+local HEARTH_S = 15         -- seconds: casting the hearthstone and the loading screen
+local HEARTH_ITEM = 6948
+local KILL_EVERY_S = 28     -- grinding: a kill every ~28 s, walking included (as LevelPlanGrind reckons)
+
+local function Points(npc)   -- an NPC's spawns as { map, x, y, cont, wx, wy }
+    local out, areaMap = {}, ns.LoadAreaMap and ns.LoadAreaMap() or {}
+    for zone, pts in pairs(npc.spawns or {}) do
+        local map = areaMap[zone]
+        local p = type(pts) == "table" and pts[1]
+        if map and map ~= 0 and p and p[1] and p[1] >= 0 then
+            local c, wx, wy = WorldPos(map, p[1], p[2])
+            if c then out[#out + 1] = { map = map, x = p[1], y = p[2], cont = c, wx = wx, wy = wy } end
+        end
+    end
+    return out
 end
 
--- The lines to show for a step, with any top-up put before the training.
-local function StepLines(step, isCurrent)
-    local out, trainShort = {}, nil
-    for _, t in ipairs(step.tasks) do
-        out[#out + 1] = t
-        if t.kind == "train" and t.level and UnitLevel("player") < t.level and not TaskDone(t) then trainShort = t end
+local docks
+local function Docks()
+    if docks then return docks end
+    local list = ns.GetTownNpcs and ns.GetTownNpcs("DOCK")
+    if not list then return {} end
+    docks = {}
+    for _, npc in ipairs(list) do
+        for _, p in ipairs(Points(npc)) do
+            p.name, p.kind = npc.name, npc.sub
+            docks[#docks + 1] = p
+        end
     end
-    if not (isCurrent and trainShort) then return out end
-    for _, t in ipairs(out) do   -- anything else still to do gives XP first
-        if t ~= trainShort and not IsOptional(t) and not TaskDone(t) then return out end
+    return docks
+end
+
+-- Where your hearthstone takes you, if it's ready and the inn can be found (an inn in a city whose map
+-- has the bind location's name, e.g. Orgrimmar). nil otherwise.
+local function HearthPoint()
+    local bind = GetBindLocation and GetBindLocation()
+    if not bind or bind == "" then return end
+    local start, dur = 0, 0
+    if C_Container and C_Container.GetItemCooldown then start, dur = C_Container.GetItemCooldown(HEARTH_ITEM)
+    elseif GetItemCooldown then start, dur = GetItemCooldown(HEARTH_ITEM) end
+    if (start or 0) > 0 and (dur or 0) > 2 and start + dur - GetTime() > 120 then return end
+    for _, npc in ipairs(ns.GetTownNpcs and ns.GetTownNpcs("INN") or {}) do
+        for _, p in ipairs(Points(npc)) do
+            local info = C_Map.GetMapInfo and C_Map.GetMapInfo(p.map)
+            if info and info.name == bind then p.name, p.bind = npc.name, bind; return p end
+        end
     end
-    local extra = TopUpTasks(trainShort.level)
-    if not extra or #extra == 0 then return out end
-    local merged = {}
-    for _, t in ipairs(out) do
-        if t == trainShort then for _, e in ipairs(extra) do merged[#merged + 1] = e end end
-        merged[#merged + 1] = t
+end
+
+local function MapName(map)
+    local info = map and C_Map.GetMapInfo and C_Map.GetMapInfo(map)
+    return info and info.name or "?"
+end
+
+-- Ways to another continent from (cont, wx, wy): one per place you'd arrive at, the quickest way there.
+-- { cont, arrive = dock, seconds, tasks = { travel lines } }
+local function Crossings(cont, wx, wy)
+    local hearth = HearthPoint()
+    local best = {}
+    for _, a in ipairs(Docks()) do
+        if a.cont == cont then
+            -- on foot, or hearth first when that's quicker
+            local walk = math.sqrt((a.wx - wx) ^ 2 + (a.wy - wy) ^ 2) / 7
+            local viaHearth
+            if hearth and hearth.cont == cont then
+                local t = HEARTH_S + math.sqrt((a.wx - hearth.wx) ^ 2 + (a.wy - hearth.wy) ^ 2) / 7
+                if t < walk then walk, viaHearth = t, true end
+            end
+            for _, b in ipairs(Docks()) do
+                if b.cont ~= cont and b.kind == a.kind then
+                    local key = b.cont .. ":" .. math.floor(b.wx / 300) .. ":" .. math.floor(b.wy / 300)
+                    local secs = walk + CROSSING_S
+                    if not best[key] or secs < best[key].seconds then
+                        local tasks = {}
+                        if viaHearth then
+                            tasks[#tasks + 1] = { kind = "hearth", text = "Use your hearthstone (to " .. hearth.bind .. ")",
+                                cont = b.cont, wx = hearth.wx, wy = hearth.wy, map = hearth.map, at = { hearth.x, hearth.y } }
+                        end
+                        local what = a.kind == "Shipmaster" and "boat" or "zeppelin"
+                        tasks[#tasks + 1] = { kind = "travel", cont = b.cont, map = a.map, at = { a.x, a.y }, npc = a.name,
+                            text = ("Take the %s to %s (%s)"):format(what, MapName(b.map), a.name) }
+                        best[key] = { cont = b.cont, arrive = b, seconds = secs, tasks = tasks }
+                    end
+                end
+            end
+        end
     end
-    return merged
+    -- the hearthstone itself goes to another continent
+    if hearth and hearth.cont ~= cont then
+        local key = hearth.cont .. ":" .. math.floor(hearth.wx / 300) .. ":" .. math.floor(hearth.wy / 300)
+        best[key] = { cont = hearth.cont, arrive = hearth, seconds = HEARTH_S,
+            tasks = { { kind = "hearth", text = "Use your hearthstone (to " .. hearth.bind .. ")", cont = hearth.cont,
+                        wx = hearth.wx, wy = hearth.wy } } }
+    end
+    local out = {}
+    for _, c in pairs(best) do out[#out + 1] = c end
+    return out
+end
+
+-- Total XP from level 1 (to compare where plans end).
+local function TotalXP(level, xp)
+    local t = xp or 0
+    for l = 1, level - 1 do t = t + (ns.XP_NEED[l] or 0) end
+    return t
+end
+-- Seconds to the goal: the quest plan, then mobs for whatever's left.
+local function SecondsToGoal(minutes, endState, goal)
+    local s = (minutes or 0) * 60
+    if endState and endState.level < goal then
+        local left = TotalXP(goal, 0) - TotalXP(endState.level, endState.xp)
+        local perKill = ns.KillXP and ns.KillXP(endState.level, endState.level) or (endState.level * 5 + 45)
+        s = s + left / math.max(perKill, 1) * KILL_EVERY_S
+    end
+    return s
+end
+
+local away = { key = nil, best = nil, working = false, pending = 0 }
+-- The best plan that starts with a trip to another continent: { travel, steps, endState, minutes, seconds },
+-- or nil (none, or still working - then the second result is true).
+local function AwayPlan(from)
+    if not (ns.GetTownNpcs and ns.XP_NEED and from.cont and from.wx) then return end
+    local key = table.concat({ from.goal, from.cont, quest.gen }, ":")
+    if away.key == key then return away.best, away.working end
+    away.key, away.best, away.working, away.pending = key, nil, false, 0
+    for _, c in ipairs(Crossings(from.cont, from.wx, from.wy)) do
+        local b = c.arrive
+        local args = { level = from.level, xp = from.xp, rested = from.rested, cont = b.cont, wx = b.wx, wy = b.wy,
+                       map = b.map, x = b.x, y = b.y, goal = from.goal,
+                       profQuests = ns:Get("levelPlanProfQuests") and true or false }
+        away.working, away.pending = true, away.pending + 1
+        ns.GenerateQuestPlan(args, function(steps, endState, minutes)
+            if away.key ~= key then return end
+            away.pending = away.pending - 1
+            if steps then
+                local secs = c.seconds + SecondsToGoal(minutes, endState, from.goal)
+                if not away.best or secs < away.best.seconds then
+                    away.best = { travel = c, steps = steps, endState = endState, minutes = minutes + c.seconds / 60, seconds = secs }
+                end
+            end
+            if away.pending == 0 then
+                away.working = false
+                if away.best then   -- its quests count as planned (taking one mustn't look like going off the plan)
+                    for _, s in ipairs(away.best.steps) do
+                        for _, t in ipairs(s.tasks) do if t.q then quest.planned[t.q] = true end end
+                    end
+                end
+                Update()
+            end
+        end)
+    end
+    return nil, away.working
 end
 
 -- Returns { title, steps, note } for this character, or nil when there's no goal.
@@ -280,6 +388,15 @@ local function ActivePlan()
         local qf = { map = map, x = px, y = py }
         for k, v in pairs(here) do qf[k] = v end
         local steps, working, err, endState, minutes = QuestSteps(qf)
+        -- the same from the other side of a zeppelin / boat: when that's quicker to the goal, it's the plan
+        local alt, altWorking = nil, false
+        if steps then alt, altWorking = AwayPlan(here) end
+        if alt and alt.seconds < 0.9 * SecondsToGoal(minutes, endState, goal) then
+            plan.steps[1] = { title = "Travel to " .. MapName(alt.travel.arrive.map), tasks = alt.travel.tasks }
+            steps, endState, minutes = alt.steps, alt.endState, alt.minutes
+        elseif altWorking then
+            plan.note = GREY .. "(checking the other continent too...)" .. R
+        end
         if steps then
             for _, s in ipairs(steps) do plan.steps[#plan.steps + 1] = s end
             plan.minutes = minutes
@@ -431,9 +548,16 @@ local function Line(i)
     return lines[i]
 end
 
-local function TaskText(t)
+local function TaskText(t, isCurrent)
     local q = t.name and (GOLD .. t.name .. R) or ""
     local s
+    if t.kind == "level" and t.perKill and t.perKill > 0 and t.names and isCurrent and UnitLevel("player") < t.level then
+        -- the step you're on: count the kills from your real XP now (the plan's count was a guess made
+        -- when it was worked out; quests may have given more or less since). Rested XP doubles kill XP.
+        local left = TotalXP(t.level, 0) - TotalXP(UnitLevel("player"), UnitXP("player"))
+        local rested = math.min(GetXPExhaustion and GetXPExhaustion() or 0, left / 2)
+        return ("Kill %s around here (about %d kills)"):format(t.names, math.max(1, math.ceil((left - rested) / t.perKill)))
+    end
     if t.kind == "accept" and t.item and not OnQuest(t.q) and not QuestDone(t.q) and HaveItem(t.item) then
         -- the quest starts from an item and it's in your bags now: say exactly what to do
         return GREEN .. "Right-click the " .. (t.name or "item") .. " in your bags to start its quest" .. R
@@ -448,8 +572,6 @@ local function TaskText(t)
         s = "Hand in " .. q .. " to " .. (t.npc or "?")
     elseif t.kind == "complete" then
         s = "Finish " .. q
-    elseif t.kind == "train" then
-        s = "Train " .. (t.name or "new spells") .. " at " .. (t.npc or "your trainer")
     elseif t.kind == "level" then
         s = "Level " .. t.level
     end
@@ -530,6 +652,14 @@ Update = function(browsing)
             end
         end
         quest.recheck = nil
+        -- a quest the plan wasn't counting on is now finished (e.g. its items dropped while you did
+        -- something else): its hand-in may be worth it, so work the plan out again. Once per quest.
+        for q in pairs(ReadyInLog()) do
+            if not quest.planned[q] and not quest.readySeen[q] then
+                quest.readySeen[q] = true
+                again = true
+            end
+        end
         if again then
             quest.gen, quest.lastGen = quest.gen + 1, GetTime()
             C_Timer.After(0, Update)
@@ -567,14 +697,14 @@ Update = function(browsing)
     local y = -4 - 18 - 4 - stepTitle:GetStringHeight() - 6
     local target
     local n = 0
-    for _, t in ipairs(StepLines(step, shown == current)) do
+    for _, t in ipairs(step.tasks) do
       do
         local done = TaskDone(t)
         local optional = IsOptional(t)
         n = n + 1
         local l = Line(n)
         l.task = t
-        l.text:SetText((done and (CHECK .. " " .. GREY) or "  - ") .. TaskText(t) .. (done and R or ""))
+        l.text:SetText((done and (CHECK .. " " .. GREY) or "  - ") .. TaskText(t, shown == current) .. (done and R or ""))
         -- drop-dependent lines look like any other: they're part of the plan, they just can't hold it up
         if done then l.text:SetTextColor(0.6, 0.6, 0.6) else l.text:SetTextColor(1, 1, 1) end
         local h = l.text:GetStringHeight() + 3
@@ -594,6 +724,47 @@ Update = function(browsing)
 end
 ns.UpdateLevelPlan = function() Update() end
 
+-- A plain-text copy of the plan as it stands, for the character snapshot (so Claude can read what the
+-- generator made). Colour codes and icons are stripped.
+ns.LevelPlanDump = function()
+    local plan = ActivePlan()
+    if not plan then return { none = true } end
+    local function Plain(s)
+        return (tostring(s or ""):gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", ""):gsub("|T.-|t", ""))
+    end
+    local out = { goal = Goal(), style = Me().style or "quests", title = plan.title, minutes = plan.minutes,
+                  working = plan.working or nil, note = plan.note, steps = {},
+                  questDiag = quest.endState and quest.endState.diag, questEnd = quest.endState and quest.endState.level,
+                  homeSeconds = quest.steps and SecondsToGoal(quest.minutes, quest.endState, Goal()) or nil,
+                  awaySeconds = away.best and away.best.seconds or nil,
+                  awayTo = away.best and MapName(away.best.travel.arrive.map) or nil,
+                  awayWorking = away.working or nil, docks = #Docks(), hearth = HearthPoint() and HearthPoint().name or nil }
+    local function Steps(list, into)
+        for _, step in ipairs(list or {}) do
+            local s = { title = Plain(step.title), expect = step.expect, milestone = step.milestone, done = StepDone(step) or nil, lines = {} }
+            for _, t in ipairs(step.tasks) do
+                local line = Plain(TaskText(t))
+                if t.at then line = line .. (" @ %s %.1f,%.1f"):format(tostring(t.map), t.at[1], t.at[2]) end
+                if t.q then line = line .. " [q" .. t.q .. "]" end
+                if TaskDone(t) then line = "(done) " .. line end
+                s.lines[#s.lines + 1] = line
+            end
+            into[#into + 1] = s
+        end
+    end
+    Steps(plan.steps, out.steps)
+    -- the other-continent plan too (shown or not), with why it would leave quests out
+    if away.best then
+        out.awaySteps = {}
+        Steps({ { title = "Travel", tasks = away.best.travel.tasks } }, out.awaySteps)
+        Steps(away.best.steps, out.awaySteps)
+        out.awayEnd = away.best.endState and away.best.endState.level
+        out.awayDiag = away.best.endState and away.best.endState.diag
+        out.awayQuestMinutes = away.best.minutes
+    end
+    return out
+end
+
 ---------------------------------------------------------------------------
 -- Goal / style menu
 ---------------------------------------------------------------------------
@@ -612,6 +783,16 @@ end
 local function SetGoal(level) Me().goal = level; grind.key, quest.key = nil, nil; viewIndex = nil; Update() end
 local function SetStyle(style) Me().style = style; grind.key, quest.key = nil, nil; viewIndex = nil; Update() end
 
+-- Works the whole plan out again from where you stand now, same goal and style. The plan already does
+-- this by itself when you go off it; this is for when you know better (hearthed, flew somewhere, skipped
+-- a step on purpose).
+local function Recalculate()
+    quest.gen, quest.lastGen = quest.gen + 1, GetTime()
+    grind.key, quest.key = nil, nil
+    viewIndex = nil
+    Update()
+end
+
 headerBtn:SetScript("OnClick", function(self)
     local goal, style = Goal(), Me().style or "quests"
     if MenuUtil and MenuUtil.CreateContextMenu then
@@ -627,6 +808,8 @@ headerBtn:SetScript("OnClick", function(self)
             end
             root:CreateCheckbox("Include profession quests", function() return ns:Get("levelPlanProfQuests") end,
                 function() ns:Set("levelPlanProfQuests", not ns:Get("levelPlanProfQuests")) end)
+            root:CreateDivider()
+            root:CreateButton("Recalculate from here", Recalculate)
         end)
     else
         -- no menu API: cycle the style, which is the more common change
@@ -640,7 +823,7 @@ end)
 
 local ev = CreateFrame("Frame")
 for _, e in ipairs({ "PLAYER_ENTERING_WORLD", "QUEST_ACCEPTED", "QUEST_TURNED_IN", "QUEST_REMOVED", "QUEST_LOG_UPDATE",
-    "PLAYER_LEVEL_UP", "SPELLS_CHANGED", "TRAINER_SHOW", "BAG_UPDATE_DELAYED" }) do
+    "PLAYER_LEVEL_UP", "BAG_UPDATE_DELAYED" }) do
     pcall(ev.RegisterEvent, ev, e)
 end
 ev:SetScript("OnEvent", function(_, event, arg1)
@@ -650,15 +833,7 @@ ev:SetScript("OnEvent", function(_, event, arg1)
         quest.recheck = quest.recheck or {}
         quest.recheck[arg1] = true
     end
-    if event == "TRAINER_SHOW" then
-        local name = UnitName("npc")
-        -- class trainers only (a profession trainer doesn't mean you trained your spells)
-        if name and not (IsTradeskillTrainer and IsTradeskillTrainer()) then
-            local c = Me()
-            c.trained[name] = math.max(c.trained[name] or 0, UnitLevel("player"))
-        end
-    end
-    if event == "PLAYER_LEVEL_UP" then grind.key, topup.key = nil, nil end   -- replan the mob parts from the new level
+    if event == "PLAYER_LEVEL_UP" then grind.key = nil end   -- replan the mob parts from the new level
     Queue()
 end)
 
@@ -691,10 +866,15 @@ ns:RegisterOption({
     label = "Leveling plan: include profession quests",
     tooltip = "Lets the leveling plan use profession quests - ones that need a profession, or that you hand in to a "
         .. "profession trainer (e.g. \"Camping 101: Cooking\"). Off: they're left out. Also in the plan's title menu.",
-    onChange = function() quest.key = nil; Update() end,
+    onChange = function() quest.key, away.key = nil, nil; Update() end,
 })
 
-ns:RegisterCommand("plan", "show or hide the leveling plan window (click its title to choose a goal)", function()
+ns:RegisterCommand("plan", "show or hide the leveling plan window (click its title to choose a goal); /p13 plan recalc works it out again from here", function(rest)
+    if rest and rest:lower():match("^%s*recalc") then
+        Recalculate()
+        ns:Print("Leveling plan: working it out again from where you are.")
+        return
+    end
     Me().opened = true
     ns:Set("levelPlan", not (ns:Get("levelPlan") and f:IsShown()))
     Update()   -- ns:Set with an unchanged value doesn't run onChange

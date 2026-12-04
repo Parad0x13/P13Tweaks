@@ -193,6 +193,9 @@ local function BuildTrainers()
         -- who the "Mark closest Vendor (to sell)" item shouldn't send you to
         if HasFlag(NF.VENDOR) and not IsMountSeller(lg) then keys[#keys + 1] = "VENDOR" end
         if HasFlag(NF.FLIGHT_MASTER) then keys[#keys + 1] = "FLIGHT" end   -- FlightPoints.lua fallback
+        -- for the leveling plan's trips to another continent: zeppelin towers / boat docks, and inns (hearthstone)
+        if lg == "zeppelin master" or lg == "shipmaster" then keys[#keys + 1] = "DOCK" end
+        if HasFlag(NF.INNKEEPER) or lg == "innkeeper" then keys[#keys + 1] = "INN" end
         if #keys > 0 then
             local _, friendly = pcall(Get, id, "friendlyToFaction")
             local _, spawns = pcall(Get, id, "spawns")

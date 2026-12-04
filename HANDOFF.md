@@ -1,4 +1,19 @@
-# P13Tweaks – Handoff (2026-12-04, v0.31.123)
+# P13Tweaks – Handoff (2026-12-04, v0.31.135)
+
+## v0.31.124 - v0.31.135 (2026-12-04) - Leveling plan benchmarked on Myrrah; farming removed; gear tooltip fixes
+None of this is tested in game beyond snapshots the user took; every changed file passes a Lua 5.1 loadstring check.
+- **Recalculate** (0.31.124): "Recalculate from here" at the bottom of the plan title's menu, and `/p13 plan recalc`.
+- **Benchmark** vs Claude's own route for Myrrah-Novus (Horde hunter 30->31, snapshots in WTF). Snapshot now saves the addon's plan (`ns.LevelPlanDump`: steps, questDiag/awayDiag = why log quests were dropped, awaySteps).
+- **Other continents** (0.31.126): plans also from the far end of each zeppelin/boat (QuestieDB "Zeppelin Master"/"Shipmaster" NPCs -> ProfCap "DOCK" key; ~4 min crossing) and the hearthstone if the inn is in a city; the away plan wins if >= 10% faster and starts with a "Travel to ..." step. Alliance boats have no master NPC = not covered. Hearth on cooldown at plan time is never used later (no replan).
+- **Log quests**: need a grind-beating XP rate and pass the danger check (0.31.130; Stranglethorn plan had sent a 30 to Vile Reef elites); start may be on another continent (0.31.128); a COMPLETE quest with an unsourced item (The Lost Pages) is handed in, not dropped (0.31.131); a quest that becomes ready without being planned triggers one replan (0.31.132, `quest.readySeen`).
+- **Grind kill count** is live from current XP + rested (0.31.130).
+- **Quests vs grinding** (0.31.135): each quest used to need to beat grinding alone INCLUDING the walk from you, while grinding's walk wasn't charged -> from a city nothing qualified. Now quests are judged where they are; the trip is charged to the whole batch (20 seeds). After it, Myrrah's 31->32 plan from Thunder Bluff = Desolace: Bodyguard for Hire, Alliance Relations, Sceptre of Light, then ~222 Burning Blade kills.
+- **Open, offered to user, not done**: allow non-elite mobs up to L+3 (now L+2) - most Desolace 33-35 quests are skipped as too hard. Kodo Roundup (use item) and Magram/Gelkis rep quests aren't modelled. Drop-quest mob choice ignores XP per kill. No flight paths.
+- **Trainer visits removed** (0.31.127) from both planners at the user's request ("we'll add them later"); milestones stay as goal choices only.
+- **Farming suite removed** (0.31.129): FarmSession/FarmHeat/FarmLog deleted, Farming tab gone; farming now lives in the 0xFarm addon. Fishing stays in P13Tweaks. Old farm data left in SavedVariables.
+- **Gear tooltips** (CharProgress.lua): a stat any of your talent trees uses is "a little", never "useless" (spell damage on a druid); "+2321%" replaced by "big upgrade - your <slot> has almost nothing for this"; "+1.0% crit" now parsed (pattern `[%d%.]+`) and printed percentages win over GetItemStats (which gives RATING on Forever: 10 rating = 0.714%, so 1% = 14 rating - this was the "-86%" gloves bug).
+- **Stat checks** (0.31.134): `/p13 snapshot` also appends stats to `P13TweaksDB.statChecks` (last 20). Still needed: one snapshot in Fletcher's Gloves vs Shredder Operating Gloves (same Aspect) to measure Agility->crit and fix the hunter CRIT weight (looks too low).
+- Questie, not P13, decides whether grey quests show on the map (Questie options > "Which available quests should be displayed").
 
 ## v0.31.123 (2026-12-04) - Profession quests left out (toggle)
 - User: "Don't include professions quest for now, or at least have them toggleable." New option `levelPlanProfQuests` (default off) - /p13 > Progression > Leveling plan, and a checkbox "Include profession quests" in the plan title's menu; changing it replans.

@@ -98,37 +98,6 @@ local function BuildCache(cont, lo, hi)
 end
 
 ---------------------------------------------------------------------------
--- Nearest class trainer to a world position (for milestone training stops)
----------------------------------------------------------------------------
-
-local function NearestTrainer(cont, wx, wy)
-    local list = ns.GetTownNpcs and ns.GetTownNpcs("CLASS")
-    if not list then return end
-    local areaMap = ns.LoadAreaMap and ns.LoadAreaMap() or {}
-    local best, bestD
-    for _, t in ipairs(list) do
-        for zone, pts in pairs(t.spawns or {}) do
-            local map = areaMap[zone]
-            if map and map ~= 0 then
-                for _, pt in ipairs(pts) do
-                    if pt[1] and pt[1] >= 0 then
-                        local c, w = C_Map.GetWorldPosFromMapPos(map, CreateVector2D(pt[1] / 100, pt[2] / 100))
-                        if c == cont and w then
-                            local d = math.sqrt((w.x - wx) ^ 2 + (w.y - wy) ^ 2)
-                            if not bestD or d < bestD then
-                                best, bestD = { npc = t.name, map = map, at = { pt[1], pt[2] }, wx = w.x, wy = w.y }, d
-                            end
-                        end
-                    end
-                end
-            end
-        end
-    end
-    return best
-end
-ns.NearestTrainer = NearestTrainer
-
----------------------------------------------------------------------------
 -- Planning
 ---------------------------------------------------------------------------
 
@@ -181,8 +150,7 @@ local function Describe(spot)
     return map, { math.floor(v.x / v.n * 10 + 0.5) / 10, math.floor(v.y / v.n * 10 + 0.5) / 10 }, table.concat(list, ", ")
 end
 
--- args: { level, xp (into that level), rested, cont, wx, wy, goal, class, milestones = { [level] = "name" },
---         noTrain = true (just the mobs, no trainer stops - for topping up XP before a training step) }
+-- args: { level, xp (into that level), rested, cont, wx, wy, goal }
 -- Returns steps in LevelPlanData's format, or nil + reason.
 local function Plan(a)
     local steps = {}
@@ -212,20 +180,10 @@ local function Plan(a)
             steps[#steps + 1] = run.step
         end
         run.task.text = ("Kill %s around here (about %d kills)"):format(run.task.names, run.kills)
+        -- XP per kill here: the window counts the kills again from your real XP while you're at it
+        run.task.perKill = spot.cell.xp / spot.cell.n
         wx, wy, L, x = spot.wx, spot.wy, L + 1, 0
         coroutine.yield()
-        -- training stops: milestones, and the goal itself
-        local milestone = a.milestones and a.milestones[L]
-        if not a.noTrain and (milestone or L == a.goal) then
-            local tr = NearestTrainer(a.cont, wx, wy)
-            if tr then
-                run.step.tasks[#run.step.tasks + 1] = { kind = "train", level = L, npc = tr.npc, map = tr.map, at = tr.at,
-                    name = milestone or ("your level " .. L .. " spells") }
-                if milestone then run.step.milestone = "Milestone: level " .. L .. " - " .. milestone end
-                run = nil   -- after a trip to the trainer, start a new step
-                wx, wy = tr.wx, tr.wy
-            end
-        end
     end
     return steps, minutes
 end

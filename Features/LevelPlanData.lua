@@ -8,11 +8,12 @@
 --          text = override line, level = level needed, optional = true (never blocks the step),
 --          item = itemID (an "accept" whose quest starts from an item: says to right-click it once you have it) }
 -- kinds: "accept" (in your log or done), "turnin" (done), "complete" (objectives finished, or done),
---        "train" (spell = spellID known, or a class trainer opened at `level` or higher), "level" (that level)
+--        "level" (that level), "hearth" / "travel" (on the continent `cont`; a hearth also counts once
+--        you're at the inn). No trainer visits for now (taken out 2026-12-04).
 -- Every task is checked against the character's real state, so the plan picks up wherever you are.
 local ADDON_NAME, ns = ...
 
--- Class milestones: level -> what you get (offered as goals, and as training stops in generated plans).
+-- Class milestones: level -> what you get (offered as goals).
 -- From the Character Progression data; the 8 and 10 ones are not confirmed on Forever.
 ns.LevelMilestones = {
     MAGE = { [4] = "Frostbolt", [6] = "Fire Blast", [8] = "Polymorph", [10] = "Frost Nova" },
