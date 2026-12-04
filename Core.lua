@@ -76,6 +76,7 @@ events:SetScript("OnEvent", function(self, event, arg1)
         end
         P13TweaksDB.foliageSaved, P13TweaksDB.foliageTest = nil, nil
         P13TweaksDB.mapDragLog = nil
+        P13TweaksDB.levelRec = nil  -- removed leveling recorder (option and its recordings)
         P13TweaksDB.questShareButton = nil  -- removed quest-log button
         P13TweaksDB.mapCenterButton, P13TweaksDB.mapCenterKey = nil, nil  -- removed map Center button (middle-click does it)
         -- removed map Overlay feature: if a /reload left the game's "fade map while moving" setting off, put it back

@@ -18,6 +18,7 @@ local LAYOUT = {
     } },
     { name = "Progression", icon = "Interface\\Icons\\INV_Misc_PocketWatch_01", page = "levelLog", sections = {
         { "Level log", { "levelLog" } },
+        { "Leveling plan", { "levelPlan", "levelPlanWaypoint", "levelPlanProfQuests", "levelSnapshotButton" } },
     } },
     { name = "Farming", icon = "Interface\\Icons\\INV_Misc_Coin_02", page = "farmLog", sections = {
         { "Farming tracker", { "farmSession", "farmHeatMap", "farmHeatMinimap" } },
@@ -328,7 +329,27 @@ local function CreateInfo(parent, def, y)
     return fs, 52
 end
 
+-- A plain button that does something (no saved value): def.buttonText (default def.label),
+-- def.buttonWidth (default 140), def.onClick(), def.note (optional grey text beside it).
+local function CreateButton(parent, def, y)
+    local b = CreateFrame("Button", nil, parent, "UIPanelButtonTemplate")
+    b:SetSize(def.buttonWidth or 140, 22)
+    b:SetPoint("TOPLEFT", PADDING + 4, y - 2)
+    b:SetText(def.buttonText or def.label)
+    b:SetScript("OnClick", function() if def.onClick then def.onClick() end end)
+    AddTooltip(b, def)
+    local note = parent:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    note:SetPoint("LEFT", b, "RIGHT", 8, 0)
+    note:SetTextColor(0.75, 0.75, 0.75)
+    b.Refresh = function()
+        local ok, text = pcall(def.note or function() end)
+        note:SetText(ok and text or "")
+    end
+    return b, 28
+end
+
 local builders = {
+    button = CreateButton,
     toggle = CreateToggle,
     toggleNumber = function(parent, def, y) return CreateToggleInput(parent, def, y, true) end,
     toggleText = function(parent, def, y) return CreateToggleInput(parent, def, y, false) end,

@@ -80,10 +80,42 @@ local function Teaches(npcName, weapon)
     end
     return false
 end
+-- Class token ("DEATHKNIGHT") -> the word in its trainers' titles ("death knight").
+local function TokenWord(token)
+    if token == "DEATHKNIGHT" then return "death knight" end
+    if token == "DEMONHUNTER" then return "demon hunter" end
+    return (token or ""):lower()
+end
 local function ClassWord()
     local _, token = UnitClass("player")
-    return token == "DEATHKNIGHT" and "death knight" or (token or ""):lower()
+    return TokenWord(token)
 end
+
+-- Every class the client knows, as { token, name } (name localized), by class ID.
+-- Class IDs have gaps (Monk = 10, Druid = 11), so GetNumClasses() isn't the highest ID:
+-- try a fixed range and skip the empty ones. The menu then hides classes with no trainers.
+local function AllClasses()
+    local list, seen = {}, {}
+    if C_CreatureInfo and C_CreatureInfo.GetClassInfo or GetClassInfo then
+        for i = 1, 30 do
+            local name, token
+            if C_CreatureInfo and C_CreatureInfo.GetClassInfo then
+                local ok, info = pcall(C_CreatureInfo.GetClassInfo, i)
+                if ok and type(info) == "table" then name, token = info.className, info.classFile end
+            else
+                local ok, n, t = pcall(GetClassInfo, i)
+                if ok then name, token = n, t end
+            end
+            if name and token and not seen[token] then
+                seen[token] = true
+                table.insert(list, { token = token, name = name })
+            end
+        end
+    end
+    return list
+end
+-- Trainers for another class are stored under "CLASS:<TOKEN>" (yours also under CLASS_KEY).
+local function ClassKey(token) return CLASS_KEY .. ":" .. token end
 
 local trainers      -- skillLine (or CLASS_KEY) -> { {id, name, sub, rank, spawns}, ... }, built once
 local areaToUiMap   -- QuestieDB zone ID -> map ID
@@ -131,6 +163,11 @@ local function BuildTrainers()
     local Get = lib.Npc.Get
     local myFaction = (UnitFactionGroup("player") or ""):sub(1, 1)   -- "A" or "H"
     local classTitle = ClassWord() .. " trainer"
+    -- Every class's trainer title, for finding a trainer for a teammate's class.
+    local classTitles = {}
+    for _, c in ipairs(AllClasses()) do
+        classTitles[c.token] = TokenWord(c.token) .. " trainer"
+    end
     -- NPC flag bits for this game version (they differ between expansions).
     local NF = lib.Enum and lib.Enum.npcFlags or {}
     for _, id in ipairs(lib.Npc.GetAllIds()) do
@@ -179,6 +216,18 @@ local function BuildTrainers()
                     if type(spawns) == "table" then
                         trainers[CLASS_KEY] = trainers[CLASS_KEY] or {}
                         table.insert(trainers[CLASS_KEY], { id = id, name = name or "?", sub = sub, spawns = spawns })
+                    end
+                end
+                for token, title in pairs(classTitles) do
+                    -- "hunter trainer" is also inside "demon hunter trainer": skip that one
+                    if lsub:find(title, 1, true) and not (token == "HUNTER" and lsub:find("demon hunter", 1, true)) then
+                        local _, spawns = pcall(Get, id, "spawns")
+                        local _, name = pcall(Get, id, "name")
+                        if type(spawns) == "table" then
+                            local key = ClassKey(token)
+                            trainers[key] = trainers[key] or {}
+                            table.insert(trainers[key], { id = id, name = name or "?", sub = sub, spawns = spawns })
+                        end
                     end
                 end
                 if lsub:find("weapon master", 1, true) then
@@ -529,6 +578,12 @@ local function GuideToClassTrainer()
     GuideTo({ name = className, skillLine = CLASS_KEY })   -- no cap: any class trainer will do
 end
 
+-- Nearest trainer for any class (token "MAGE"...), e.g. to help a teammate. Searches your
+-- faction's trainers, so it's for teammates on your side.
+local function GuideToTrainerForClass(token, className)
+    GuideTo({ name = className or token, skillLine = ClassKey(token) })
+end
+
 -- weapon = one of WEAPONS for a master who teaches it, or nil for the closest one of any kind.
 local function GuideToWeaponMaster(weapon)
     if not HAS_WEAPON_SKILLS then ns:Print("This version of the game has no weapon masters."); return end
@@ -623,6 +678,19 @@ if Menu and Menu.ModifyMenu then
         -- Class trainer is also a Mark button in /p13 > Character > Class; kept here too on request.
         -- (Hunter ammo vendor: only in Character > Class.)
         root:CreateButton("Mark closest " .. (UnitClass("player") or "Class") .. " Trainer", GuideToClassTrainer)
+        -- Submenu with every class, for finding a teammate's trainer.
+        local _, myToken = UnitClass("player")
+        local classSub = root:CreateButton("Mark closest Class Trainer (any class)")
+        local found = BuildTrainers()   -- usually built already (minimap townsfolk)
+        for _, c in ipairs(AllClasses()) do
+            -- only classes QuestieDB has trainers for (leaves out classes this game doesn't have)
+            local has = not found or (found[ClassKey(c.token)] and #found[ClassKey(c.token)] > 0)
+            if c.token ~= myToken and has then
+                local color = RAID_CLASS_COLORS and RAID_CLASS_COLORS[c.token]
+                local label = color and color.WrapTextInColorCode and color:WrapTextInColorCode(c.name) or c.name
+                classSub:CreateButton(label, function() GuideToTrainerForClass(c.token, c.name) end)
+            end
+        end
         root:CreateButton("Mark closest Vendor (to sell)", GuideToVendor)
         root:CreateButton("|TInterface\\Icons\\INV_Letter_15:14:14:0:0|t Mark closest Mailbox", GuideToMailbox)
         root:CreateButton("|TInterface\\Minimap\\Tracking\\Auctioneer:14:14:0:0|t Mark closest Auction House", GuideToAuctionHouse)
@@ -651,6 +719,24 @@ if Menu and Menu.ModifyMenu then
             sub:CreateButton(label, function() GuideTo(p) end)
         end
     end)
+
+    -- Right-click a teammate's (or any same-faction player's) portrait: their class trainer.
+    local function AddTeammateTrainer(_, root, contextData)
+        if not ns:Get("classTrainerMenu") then return end
+        local unit = contextData and contextData.unit
+        if not unit or not UnitExists(unit) or not UnitIsPlayer(unit) or UnitIsUnit(unit, "player") then return end
+        if UnitFactionGroup(unit) ~= UnitFactionGroup("player") then return end   -- we only know our side's trainers
+        local className, token = UnitClass(unit)
+        if not token then return end
+        root:CreateDivider()
+        root:CreateButton("Mark closest " .. className .. " Trainer", function()
+            GuideToTrainerForClass(token, className)
+        end)
+    end
+    for _, tag in ipairs({ "MENU_UNIT_PARTY", "MENU_UNIT_RAID_PLAYER", "MENU_UNIT_RAID",
+                           "MENU_UNIT_PLAYER", "MENU_UNIT_TARGET", "MENU_UNIT_FOCUS" }) do
+        Menu.ModifyMenu(tag, AddTeammateTrainer)
+    end
 end
 
 ns:RegisterOption({
@@ -670,7 +756,7 @@ ns:RegisterOption({
     key = "classTrainerMenu",
     type = "toggle",
     label = "\"Mark closest...\" items when right-clicking your portrait",
-    tooltip = "Adds \"Mark closest <your class> Trainer\", \"Mark closest Vendor (to sell)\" (nearest NPC who buys your items, not mount sellers), \"Mark closest Mailbox\", \"Mark closest Auction House\", \"Mark closest Bank\", \"Mark closest Weapon Master\" (with a choice of weapon; only in games that still have weapon skills) and a \"Mark closest Profession Trainer\" submenu listing every profession (ones you haven't learned are greyed, but still work - handy for learning a new one or helping someone else) to the menu you get by right-clicking your own portrait. Each puts a waypoint on the nearest matching NPC (needs QuestieDB). For a profession you know it looks for a trainer who teaches your next rank.\n\nThe class trainer is also a Mark button in the Character tab; the hunter ammo vendor is only there.",
+    tooltip = "Adds \"Mark closest <your class> Trainer\", \"Mark closest Vendor (to sell)\" (nearest NPC who buys your items, not mount sellers), \"Mark closest Mailbox\", \"Mark closest Auction House\", \"Mark closest Bank\", \"Mark closest Weapon Master\" (with a choice of weapon; only in games that still have weapon skills) and a \"Mark closest Profession Trainer\" submenu listing every profession (ones you haven't learned are greyed, but still work - handy for learning a new one or helping someone else) to the menu you get by right-clicking your own portrait. Each puts a waypoint on the nearest matching NPC (needs QuestieDB). For a profession you know it looks for a trainer who teaches your next rank.\n\nTo help a teammate: \"Mark closest Class Trainer (any class)\" lets you pick any class, and right-clicking a party/raid member's or a targeted player's portrait adds \"Mark closest <their class> Trainer\" (players of your own faction only).\n\nThe class trainer is also a Mark button in the Character tab; the hunter ammo vendor is only there.",
     default = true,
 })
 

@@ -30,6 +30,25 @@ local function Me()
     return c
 end
 
+-- A character deleted and made again with the same name (and realm) shares the old one's entry. Levels
+-- never go down, so a logged level above the current one (or a different class) means it's a new
+-- character: start its log over.
+local function ForgetIfRecreated()
+    local log, key = Log(), CharKey()
+    local c = log[key]
+    if not c then return end
+    local level = UnitLevel("player") or 0
+    local _, classFile = UnitClass("player")
+    local recreated = c.class and classFile and c.class ~= classFile
+    for l in pairs(c.levels or {}) do
+        if type(l) == "number" and l > level then recreated = true; break end
+    end
+    if recreated then
+        log[key] = nil
+        ns:Print("Level log: this looks like a new character with an old name - its level times start over.")
+    end
+end
+
 local function Record(level, firstSeen)
     if not ns:Get("levelLog") or not level or level < 1 then return end
     local c = Me()
@@ -155,6 +174,7 @@ ev:RegisterEvent("PLAYER_LOGIN")
 ev:RegisterEvent("PLAYER_LEVEL_UP")
 ev:SetScript("OnEvent", function(_, event, newLevel)
     if event == "PLAYER_LOGIN" then
+        if ns:Get("levelLog") then ForgetIfRecreated() end
         Record(UnitLevel("player"), true)
     else
         Record(tonumber(newLevel) or UnitLevel("player"))
