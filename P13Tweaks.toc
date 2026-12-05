@@ -2,7 +2,7 @@
 ## Title: P13Tweaks
 ## Notes: Personal quality-of-life tweaks. Type /p13 to open options.
 ## Author: bryan
-## Version: 0.31.135
+## Version: 0.32.0
 ## SavedVariables: P13TweaksDB
 ## OptionalDeps: QuestieDB, TradeSkillMaster
 
@@ -59,6 +59,8 @@ Features\LevelPlanData.lua
 Features\LevelPlanGrind.lua
 Features\LevelPlanQuests.lua
 Features\LevelPlan.lua
+Features\RotationData.lua
+Features\Rotation.lua
 Features\Character.lua
 Features\MinimapButton.lua
 Options.lua

@@ -1,4 +1,16 @@
-# P13Tweaks – Handoff (2026-12-04, v0.31.135)
+# P13Tweaks – Handoff (2026-12-05, v0.32.0)
+
+## v0.32.0 (2026-12-05) - Rotation tab: fastest kill of a same-level mob
+NOT tested in game. Solver tested offline with lupa; both Lua files load.
+- User asked for skill rotations: they give class and level, the addon gives the button order. Decisions: fastest kill of a same-level normal mob; no gear (base stats; the equipped weapon is counted because melee abilities need one); in-game /p13 panel; **trainer spells only** (no talents, no runes, since the user has heard nothing about runes on Forever even though rune spells are in the client files).
+- **tools/db2.py**: CASC + WDC5 DB2 reader (multi-section string offsets, pallet/common data, zero-filled encrypted chunks). Needs WoWDBDefs .dbd files in a folder outside the repo. File IDs come from the community listfile.
+- **tools/gen_rotation_data.py** `<dbd folder>` writes **Features/RotationData.lua**: every class damage spell rank with learn level, damage, scaling, cast time, channel, gcd, cooldown, cost, forms, weapon needs and effects. Talents are excluded by Talent/TraitDefinition id and name.
+- **Features/Rotation.lua**: beam-search solver (`ns.RotationSolve`) over average damage with mana/rage/energy/combo points, swings, DoTs, cooldowns and Execute range. Panel `ns.customPages.rotation` (Rotation tab, `/p13 rotation`) has a class button (right-click goes back), a level box, a mob health box and "Use my target". Mob health is learned from targets, mouseover and nameplates into `P13TweaksDB.mobHP` (option `rotationMobHP`), because QuestieDB's health fields are empty.
+- Limits (shown in the panel): no crits, misses or armour; pets, seals/Judgement, druid cat/bear forms and non-Battle stances aren't counted; stats only for your own class at your own level; race isn't a choice.
+- Offline samples at L20 vs 600 HP: shaman 12.4 s, priest 16 s, mage 16.5 s, druid 18.5 s, hunter 22.4 s, warlock 28 s, paladin 37.4 s.
+- **Next**: the user tries the tab in game. Check weapon detection, the stat numbers and whether the press order makes sense; read P13TweaksDB from the WTF file if something's off.
+
+# Earlier (2026-12-04, v0.31.135)
 
 ## v0.31.124 - v0.31.135 (2026-12-04) - Leveling plan benchmarked on Myrrah; farming removed; gear tooltip fixes
 None of this is tested in game beyond snapshots the user took; every changed file passes a Lua 5.1 loadstring check.

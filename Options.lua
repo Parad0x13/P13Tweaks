@@ -36,7 +36,10 @@ local LAYOUT = {
         { "Fights", { "combatEndSound" } },
         { "Group", { "taggedMarks" } },
     } },
-    { name = "Quests", icon = "Interface\\Icons\\INV_Scroll_03", sections = {
+    { name = "Rotation", icon = "Interface\\Icons\\Spell_Fire_Fireball02", page = "rotation", sections = {
+        { "Mob health", { "rotationMobHP" } },
+    } },
+    { name = "Quests", icon ="Interface\\Icons\\INV_Scroll_03", sections = {
         { "Quest enemies", { "questMobArrow" } },
         { "Group", { "questShare", "questShareTooltips", "questShareRemember", "questShareAuto", "questHow", "followClick", "followClickWorld" } },
     } },
