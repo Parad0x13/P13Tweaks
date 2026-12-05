@@ -1,4 +1,7 @@
-# P13Tweaks – Handoff (2026-12-05, v0.32.0)
+# P13Tweaks – Handoff (2026-12-05, v0.32.1)
+
+## v0.32.1 (2026-12-05) - Rotation: mob-health learner skips secret values
+- In-game error `Rotation.lua:322: attempt to compare local 'hp' (a secret number value...)` from NAME_PLATE_UNIT_ADDED in combat. `NoteMob` now skips when UnitLevel, UnitHealthMax or UnitGUID is a secret value (`issecretvalue`, same pattern as SpellReady/SlotReady). The mob is learned next time it's seen out of combat. Not tested in game.
 
 ## v0.32.0 (2026-12-05) - Rotation tab: fastest kill of a same-level mob
 NOT tested in game. Solver tested offline with lupa; both Lua files load.

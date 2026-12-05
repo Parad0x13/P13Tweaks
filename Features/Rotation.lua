@@ -309,6 +309,8 @@ if not CreateFrame then return end   -- (outside the game: only the solver above
 -- Mob health, learned as you play (P13TweaksDB.mobHP[level][npcID] = max health)
 ---------------------------------------------------------------------------
 
+local IsSecret = issecretvalue or function() return false end
+
 local function MobDB()
     P13TweaksDB.mobHP = P13TweaksDB.mobHP or {}
     return P13TweaksDB.mobHP
@@ -318,10 +320,13 @@ local function NoteMob(unit)
     if not P13TweaksDB or not ns:Get("rotationMobHP") then return end
     if not UnitExists(unit) or UnitIsPlayer(unit) or UnitPlayerControlled(unit) or not UnitCanAttack("player", unit) then return end
     if UnitClassification(unit) ~= "normal" then return end
+    -- in combat the game hides other units' numbers ("secret values"); those can't be compared, so skip
     local L, hp = UnitLevel(unit), UnitHealthMax(unit)
-    if not L or L < 1 or not hp or hp <= 1 then return end
+    if not L or not hp or IsSecret(L) or IsSecret(hp) then return end
+    if L < 1 or hp <= 1 then return end
     local guid = UnitGUID(unit)
-    local id = guid and tonumber(guid:match("^Creature%-%d+%-%d+%-%d+%-%d+%-(%d+)"))
+    if not guid or IsSecret(guid) then return end
+    local id = tonumber(guid:match("^Creature%-%d+%-%d+%-%d+%-%d+%-(%d+)"))
     if not id then return end
     local db = MobDB()
     db[L] = db[L] or {}
