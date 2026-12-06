@@ -13,9 +13,8 @@ local ADDON_NAME, ns = ...
 local LAYOUT = {
     -- icon: your own class's crest (Interface/Icons/ClassIcon_<class>, in the client's files; names aren't case-sensitive)
     -- (the "Character Progression" tab became the Character tab's Progression section in 0.35.0)
-    { name = "Character", icon = "Interface\\Icons\\ClassIcon_" .. (select(2, UnitClass("player")) or "Warrior"), page = "character", sections = {
-        { "Reminders", { "charProgressNotify", "charProgressTooltip", "charProgressStatTags" } },
-    } },
+    -- (its "Reminders" options moved to the Misc tab in 0.35.2)
+    { name = "Character", icon = "Interface\\Icons\\ClassIcon_" .. (select(2, UnitClass("player")) or "Warrior"), page = "character", sections = {} },
     { name = "Progression", icon = "Interface\\Icons\\INV_Misc_PocketWatch_01", page = "levelLog", sections = {
         { "Level log", { "levelLog" } },
         { "Leveling plan", { "levelPlan", "levelPlanWaypoint", "levelPlanProfQuests", "levelSnapshotButton" } },
@@ -61,6 +60,10 @@ local LAYOUT = {
         { "Chat", { "chatFade", "chatFadeShowNew", "chatScrollOne" } },
         { "Keybinds", { "freeKeysInfo" } },
         { "Minimap", { "minimapButton" } },
+    } },
+    -- Misc: things wanted but without a proper home yet
+    { name = "Misc", icon = "Interface\\Icons\\INV_Misc_Gear_01", sections = {
+        { "Reminders", { "charProgressNotify", "charProgressTooltip", "charProgressStatTags" } },
     } },
 }
 local OTHER_ICON = "Interface\\Icons\\INV_Misc_QuestionMark"

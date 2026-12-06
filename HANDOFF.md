@@ -1,4 +1,8 @@
-# P13Tweaks – Handoff (2026-12-06, v0.35.1)
+# P13Tweaks – Handoff (2026-12-06, v0.35.2)
+
+## v0.35.2 (2026-12-06) - new "Misc" tab; Reminders moved there
+- User: "Create a section of the p13 panel for 'Misc' where we will put stuff I want but don't have a place for yet", then move Character's Reminders into it. New last tab "Misc" (icon INV_Misc_Gear_01) in Options.lua LAYOUT, holding the "Reminders" section (`charProgressNotify`, `charProgressTooltip`, `charProgressStatTags`). Character tab now has no option sections, only its page. Future homeless options go in Misc.
+- Only Options.lua changed; /reload is enough. NOT tested in game.
 
 ## v0.35.1 (2026-12-06) - Progression section starts at "Do this now"
 - User: "Under progression, the character's name and info associated with that can go." Removed from CharProgress Refresh: the name/level/race/class/faction line, "Can be: <roles>" and the "Talent points: a / b / c (mostly X) N unspent!" line. Unspent points still show in "Do this now" and the Class section. NOT tested in game; /reload is enough.
