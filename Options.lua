@@ -12,8 +12,8 @@ local ADDON_NAME, ns = ...
 -- the tab itself (y = where the sections ended). Such a tab shows even when it has no options of its own.
 local LAYOUT = {
     -- icon: your own class's crest (Interface/Icons/ClassIcon_<class>, in the client's files; names aren't case-sensitive)
-    { name = "Character", icon = "Interface\\Icons\\ClassIcon_" .. (select(2, UnitClass("player")) or "Warrior"), page = "character", sections = {} },
-    { name = "Character Progression", icon = "Interface\\Icons\\Achievement_Level_10", page = "charProgress", sections = {
+    -- (the "Character Progression" tab became the Character tab's Progression section in 0.35.0)
+    { name = "Character", icon = "Interface\\Icons\\ClassIcon_" .. (select(2, UnitClass("player")) or "Warrior"), page = "character", sections = {
         { "Reminders", { "charProgressNotify", "charProgressTooltip", "charProgressStatTags" } },
     } },
     { name = "Progression", icon = "Interface\\Icons\\INV_Misc_PocketWatch_01", page = "levelLog", sections = {
@@ -55,6 +55,8 @@ local LAYOUT = {
         { "Gathering", { "interactIcons" } },
         { "Fishing", { "fishKeyOn", "fishLoud", "fishSession" } },
     } },
+    -- width: the farm screens (Farm/UI.lua) are laid out 620 wide, so the window widens on this tab
+    { name = "Farming", icon = "Interface\\Icons\\INV_Misc_Coin_01", page = "farm", width = 620, sections = {} },
     { name = "Chat & keys", icon = "Interface\\Icons\\INV_Letter_15", sections = {
         { "Chat", { "chatFade", "chatFadeShowNew", "chatScrollOne" } },
         { "Keybinds", { "freeKeysInfo" } },
@@ -384,7 +386,7 @@ local function BuildTabs()
 
     local tabs = {}
     for _, t in ipairs(LAYOUT) do
-        local tab = { name = t.name, icon = t.icon, page = t.page, sections = {} }
+        local tab = { name = t.name, icon = t.icon, page = t.page, width = t.width, sections = {} }
         for _, s in ipairs(t.sections) do
             local defs = {}
             for _, key in ipairs(s[2]) do
@@ -538,6 +540,8 @@ function ns:CreateOptionsUI()
             page:SetShown(j == i)
             buttons[j]:SetSelected(j == i)
         end
+        -- a tab with its own `width` (Farming) widens the window while it's selected
+        f:SetWidth(SIDEBAR_W + (pages[i] and pages[i].tabWidth or CONTENT_W) + 2)
         P13TweaksDB.optionsTab = i
     end
 
@@ -545,7 +549,8 @@ function ns:CreateOptionsUI()
     for i, tab in ipairs(tabs) do
         local page = CreateFrame("Frame", nil, f)
         page:SetPoint("TOPLEFT", SIDEBAR_W + 1, -TITLE_H - 1)
-        page:SetWidth(CONTENT_W)
+        page.tabWidth = tab.width or CONTENT_W
+        page:SetWidth(page.tabWidth)
         page:SetPoint("BOTTOM", f, "BOTTOM", 0, FOOTER_H)
         page:Hide()
 
@@ -577,7 +582,7 @@ function ns:CreateOptionsUI()
         end
         if custom then
             -- the custom part scrolls inside the page, so it doesn't decide the window's height
-            local ok, err = pcall(custom, page, y - 6, CONTENT_W)
+            local ok, err = pcall(custom, page, y - 6, page.tabWidth)
             if not ok then ns:Print("couldn't build the " .. tab.name .. " tab: " .. tostring(err)) end
         else
             tallest = math.max(tallest, -y + 12)

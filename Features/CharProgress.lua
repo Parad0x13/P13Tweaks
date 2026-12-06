@@ -1,4 +1,5 @@
--- P13Tweaks feature: the "Character Progression" tab in /p13.
+-- P13Tweaks feature: the "Progression" section of the Character tab in /p13 (its own "Character Progression"
+-- tab until 0.35.0; see ns.CharProgressDraw).
 -- A plain-English page about the character you're logged in as: what your class and talent trees are for,
 -- where your next talent points go (following a build plan, checked against your real talents), the buttons
 -- worth pressing, what gear to look for, upgrades sitting in your bags, whether to visit the trainer, and
@@ -1076,11 +1077,13 @@ end
 -- The page: a scrolling list of lines and headings, rebuilt when shown / when something changes
 ---------------------------------------------------------------------------
 
-local page, scroll, content, contentW
+local page, content, contentW   -- page = content = the Character tab's holder frame (ns.CharProgressDraw)
 local linePool, used = {}, 0
 local buttons = {}
 local showAllPlan = false
 local dirty = true
+local drawingForHost = false   -- true while the Character tab is asking for this section (ns.CharProgressDraw)
+ns.charProgressTodo = nil      -- "Do this now" count, for the section header's summary (nil = not drawn yet)
 
 local function GetLine()
     used = used + 1
@@ -1226,6 +1229,8 @@ end
 
 function Refresh()
     if not (content and page and page:IsVisible()) then dirty = true; return end
+    -- started here (an event or a button): let the Character tab redraw, which calls back with drawingForHost
+    if not drawingForHost and ns.RefreshCharacter then ns.RefreshCharacter(); return end
     dirty = false
     for i = 1, used do linePool[i]:Hide(); linePool[i].tip = nil end
     for _, b in pairs(buttons) do b:Hide() end
@@ -1236,20 +1241,11 @@ function Refresh()
     local cls, token = ClassData()
     local talents = ReadTalents()
     local level = UnitLevel("player") or 1
-    local race = UnitRace("player") or ""
     local className = UnitClass("player") or ""
-    local faction = UnitFactionGroup("player") or ""
+    local faction = UnitFactionGroup("player") or ""   -- (where to level)
 
-    Add(ClassColor() .. (UnitName("player") or "") .. R .. "  -  level " .. level .. " " .. race .. " " .. className
-        .. GREY .. "  (" .. faction .. ")" .. R, { font = "GameFontNormalLarge", gap = 2 })
-    if cls and cls.roles then Add(GREY .. "Can be: " .. R .. cls.roles, { gap = 2 }) end
-    local split = {}
-    for _, tree in ipairs(talents.trees) do split[#split + 1] = tree.spent end
-    if #split > 0 then
-        Add(GREY .. "Talent points: " .. R .. table.concat(split, " / ")
-            .. (talents.top and (GREY .. "  (mostly " .. R .. talents.top.name .. GREY .. ")" .. R) or "")
-            .. (talents.unspent > 0 and (GOLD .. ("   %d unspent!"):format(talents.unspent) .. R) or ""), { gap = 2 })
-    end
+    -- (the name / level / race / class / faction line, "Can be: ..." and the talent point split were removed
+    -- in 0.35.1: the Character tab already says who you are)
     if not cls then
         Heading("No guide for this class yet")
         Bullet("There's no advice written for " .. className .. " (" .. tostring(token) .. ") yet.")
@@ -1310,6 +1306,7 @@ function Refresh()
     end
     -- (no weapon-skill check: WoW Forever replaced weapon skill with Expertise)
     if todo == 0 then Bullet(GREEN .. "Nothing urgent - keep questing!" .. R) end
+    ns.charProgressTodo = todo
 
     -------------------------------------------------- Build plan
     Heading("Your talent plan")
@@ -1458,18 +1455,19 @@ function Refresh()
     content:SetHeight(-y + 10)
 end
 
-ns.customPages.charProgress = function(parent, top, width)
+-- Since 0.35.0 this page is the "Progression" section of the Character tab (Character.lua), not a tab of its
+-- own. The Character tab hands over a frame (`holder`, inside its scrolling content) and lays the sections
+-- below it out by the height this returns. A refresh started here (events, buttons) goes through
+-- ns.RefreshCharacter instead, so the sections below move when this one changes height.
+function ns.CharProgressDraw(holder, width)
     DATA = ns.ProgressData
-    page = parent
-    scroll = CreateFrame("ScrollFrame", nil, parent, "UIPanelScrollFrameTemplate")
-    scroll:SetPoint("TOPLEFT", 14, top)
-    scroll:SetPoint("BOTTOMRIGHT", -30, 8)
-    content = CreateFrame("Frame", nil, scroll)
-    content:SetSize(width - 50, 10)
-    scroll:SetScrollChild(content)
-    contentW = width - 50
-    parent:HookScript("OnShow", function() C_Timer.After(0, Refresh) end)
-    if parent:IsVisible() then C_Timer.After(0, Refresh) end
+    page, content = holder, holder
+    holder:SetWidth(width)
+    drawingForHost = true
+    local ok, err = pcall(Refresh)
+    drawingForHost = false
+    if not ok then geterrorhandler()(err) end
+    return holder:GetHeight()
 end
 
 ---------------------------------------------------------------------------
@@ -1500,13 +1498,13 @@ local function Remind(reason)
                 nextStep and (" (next: " .. nextStep.name .. ")") or "")
         end
         if TrainerDue() then parts[#parts + 1] = "new spells at your class trainer" end
-        if #parts > 0 then ns:Print("Level up! " .. table.concat(parts, "; ") .. ". Details: /p13 > Character Progression.") end
+        if #parts > 0 then ns:Print("Level up! " .. table.concat(parts, "; ") .. ". Details: /p13 > Character.") end
     elseif reason == "bags" then
         local ups = BagUpgrades((TipWeights()))
         for _, u in ipairs(ups) do
             if not announced[u.link] then
                 announced[u.link] = true
-                ns:Print(u.link .. " in your bags looks like an upgrade for your " .. u.slotName .. " - /p13 > Character Progression to equip it.")
+                ns:Print(u.link .. " in your bags looks like an upgrade for your " .. u.slotName .. " - /p13 > Character to equip it.")
             end
         end
     end
@@ -1558,7 +1556,7 @@ end)
 ns:RegisterOption({
     key = "charProgressNotify", type = "toggle", default = true,
     label = "Tell me in chat about talent points, trainer visits and bag upgrades",
-    tooltip = "On level-up: how many talent points you have and where the next one goes in your plan, and whether your class trainer has new spells.\nWhen you loot or buy gear that scores better than what you wear: a chat line with the item.\n\nThe full picture is always on this tab.",
+    tooltip = "On level-up: how many talent points you have and where the next one goes in your plan, and whether your class trainer has new spells.\nWhen you loot or buy gear that scores better than what you wear: a chat line with the item.\n\nThe full picture is always on the Character tab.",
 })
 
 ns:RegisterOption({
@@ -1570,7 +1568,7 @@ ns:RegisterOption({
 ns:RegisterOption({
     key = "charProgressStatTags", type = "toggle", default = true,
     label = "Item tooltips say which stats matter to you",
-    tooltip = "Tags each stat line on an item:\n+3 Agility  |TInterface\\TargetingFrame\\UI-RaidTargetingIcon_1:12:12|t|cff40ff40 best for you|r\n+5 Attack Power  |cff40ff40good|r\n+2 Spirit  |cffffd200a little|r\n+2 Strength  |cff9d9d9duseless for you|r\n\nBased on your class and talent plan (Character Progression tab).",
+    tooltip = "Tags each stat line on an item:\n+3 Agility  |TInterface\\TargetingFrame\\UI-RaidTargetingIcon_1:12:12|t|cff40ff40 best for you|r\n+5 Attack Power  |cff40ff40good|r\n+2 Spirit  |cffffd200a little|r\n+2 Strength  |cff9d9d9duseless for you|r\n\nBased on your class and talent plan (Character tab).",
 })
 
 -- For the Character tab's Class > Plan > Change (Character.lua):
@@ -1610,9 +1608,9 @@ function ns.TalentTreeNames()
     return names
 end
 
-ns:RegisterCommand("build","open the Character Progression tab", function()
+ns:RegisterCommand("build","open the Character tab (progression)", function()
     local f = ns.optionsFrame
     if not f then return end
     f:Show()
-    if ns.SelectOptionsTab then ns.SelectOptionsTab("Character Progression") end
+    if ns.SelectOptionsTab then ns.SelectOptionsTab("Character") end
 end)

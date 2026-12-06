@@ -1,5 +1,5 @@
--- P13Tweaks feature: the "Character" tab in /p13.
--- Will replace the "Character Progression" tab once it has grown into it.
+-- P13Tweaks feature: the "Character" tab in /p13. Sections: Class, Progression (the former "Character
+-- Progression" tab, drawn by CharProgress.lua since 0.35.0), Food & drink, Gear, Professions.
 --
 -- Food & drink: pick a food type (bread, meat, cheese...). The vendor tiers are listed with the
 -- matching water/juice tier next to each food ("Haunch of Meat / Ice Cold Milk"); the row for your
@@ -445,7 +445,7 @@ end
 -- as Picks()[foldKey]), so a folded tab reads as a list of one-line summaries.
 -- Section order: the user can move sections up and down (arrows on each header); saved per
 -- character in Picks().order. Section ids are listed in DEFAULT_ORDER; unknown/missing ids are fixed up.
-local DEFAULT_ORDER = { "class", "food", "gear", "profs" }
+local DEFAULT_ORDER = { "class", "progress", "food", "gear", "profs" }
 local placing = { index = 1, count = 1 }   -- which section is being drawn (for the arrows' enabled state)
 local editingOrder = false                 -- the move arrows only show while "Edit order" is on
 
@@ -456,8 +456,17 @@ local function SectionOrder()
     for _, id in ipairs(type(saved) == "table" and saved or {}) do
         if known[id] and not seen[id] then out[#out + 1] = id; seen[id] = true end
     end
-    for _, id in ipairs(DEFAULT_ORDER) do
-        if not seen[id] then out[#out + 1] = id end
+    -- a section missing from a saved order (added in a later version) goes right after the one it follows in
+    -- DEFAULT_ORDER, so "progress" (0.35.0) lands under Class for everyone
+    for i, id in ipairs(DEFAULT_ORDER) do
+        if not seen[id] then
+            local at = #out + 1
+            local prev = DEFAULT_ORDER[i - 1]
+            if i == 1 then at = 1 end
+            for j, v in ipairs(out) do if v == prev then at = j + 1 end end
+            table.insert(out, at, id)
+            seen[id] = true
+        end
     end
     return out
 end
@@ -919,7 +928,7 @@ end
 
 local function SearchUpgrades()
     if not ns.GearScore then
-        upgradeState.status = "Needs the Character Progression scoring (CharProgress.lua)."; Refresh(); return
+        upgradeState.status = "Needs the gear scoring from the Progression section (CharProgress.lua)."; Refresh(); return
     end
     searchToken = searchToken + 1
     local token = searchToken
@@ -1919,10 +1928,34 @@ local function RefreshClass(y)
     return y - (REAGENTS[token] and 16 or 0)
 end
 
+-- Progression: the whole former "Character Progression" tab (CharProgress.lua draws it into `holder`).
+local progress
+local function RefreshProgress(y)
+    if not progress then
+        progress = { header = MakeHeader("Progression", "progressFolded", "progress"), holder = CreateFrame("Frame", nil, content) }
+        progress.holder:SetHeight(10)
+    end
+    local folded = Picks().progressFolded and true or false
+    local h = 0
+    if folded or not ns.CharProgressDraw then
+        progress.holder:Hide()
+    else
+        -- drawn before the header is placed, so the header's summary is up to date
+        progress.holder:ClearAllPoints()
+        progress.holder:SetPoint("TOPLEFT", 0, y - 24)
+        progress.holder:Show()
+        h = ns.CharProgressDraw(progress.holder, contentW) or 0
+    end
+    local todo = ns.charProgressTodo
+    local _, below = progress.header:Place(y, todo == nil and "" or todo == 0 and "nothing urgent"
+        or (todo .. " thing" .. (todo == 1 and "" or "s") .. " to do now"))
+    return folded and below or (below - h)
+end
+
 Refresh = function()
     if not content then return end
     if not ui then BuildUI() end
-    local draw = { class = RefreshClass, food = RefreshFood, gear = RefreshGear, profs = RefreshProfs }
+    local draw = { class = RefreshClass, progress = RefreshProgress, food = RefreshFood, gear = RefreshGear, profs = RefreshProfs }
     local order = SectionOrder()
     -- small toolbar: "Edit order" switches the sections' move arrows on and off
     if not ui.editOrder then

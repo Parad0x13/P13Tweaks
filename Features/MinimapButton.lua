@@ -61,6 +61,8 @@ local function Build()
         if button == "RightButton" then
             local c = ns.commands["quests"]
             if c then c.func() end
+        elseif IsShiftKeyDown() and ns.ToggleUI then
+            ns.ToggleUI()   -- /p13 on the Farming tab (Farm/UI.lua)
         else
             ns:ToggleOptions()
         end
@@ -72,6 +74,7 @@ local function Build()
         GameTooltip:SetText(ns.name .. "  v" .. ns.version, 0.2, 1, 0.6)
         GameTooltip:AddLine("Left-click: options", 1, 1, 1)
         GameTooltip:AddLine("Right-click: teammates' quests", 1, 1, 1)
+        GameTooltip:AddLine("Shift-click: farming", 1, 1, 1)
         GameTooltip:AddLine("Drag: move this button", 0.6, 0.6, 0.6)
         GameTooltip:Show()
     end)
@@ -85,7 +88,7 @@ ns:RegisterOption({
     key = "minimapButton",
     type = "toggle",
     label = "Show the P13 button on the minimap",
-    tooltip = "A small round button on the minimap. Left-click opens these options, right-click opens your teammates' quests. Drag it to move it around the minimap.",
+    tooltip = "A small round button on the minimap. Left-click opens these options, right-click opens your teammates' quests, shift-click opens the Farming tab. Drag it to move it around the minimap.",
     default = true,
     onChange = function(on)
         if btn then btn:SetShown(on and true or false) end

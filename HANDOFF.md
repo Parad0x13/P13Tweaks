@@ -1,4 +1,34 @@
-# P13Tweaks – Handoff (2026-12-05, v0.32.1)
+# P13Tweaks – Handoff (2026-12-06, v0.35.1)
+
+## v0.35.1 (2026-12-06) - Progression section starts at "Do this now"
+- User: "Under progression, the character's name and info associated with that can go." Removed from CharProgress Refresh: the name/level/race/class/faction line, "Can be: <roles>" and the "Talent points: a / b / c (mostly X) N unspent!" line. Unspent points still show in "Do this now" and the Class section. NOT tested in game; /reload is enough.
+
+## v0.35.0 (2026-12-06) - Character Progression merged into Character
+- User: "Merge Character Progression in to Character". The "Character Progression" tab is gone; its whole page is now the **Progression** section of the Character tab (foldable, movable with Edit order like Class / Food & drink / Gear / Professions). Default order: Class, Progression, Food & drink, Gear, Professions; a saved order without it gets it right after Class (`SectionOrder` now inserts missing ids after their DEFAULT_ORDER predecessor). Fold state `Picks().progressFolded`.
+- How: CharProgress.lua no longer has `ns.customPages.charProgress`. `ns.CharProgressDraw(holder, width)` draws the old page into a frame inside Character's scrolling content and returns its height; Character.lua `RefreshProgress` places it. A CharProgress refresh started by its own events/buttons calls `ns.RefreshCharacter()` instead (flag `drawingForHost`), so sections below move with its height. Header summary from `ns.charProgressTodo` ("N things to do now" / "nothing urgent").
+- Its three options (`charProgressNotify`, `charProgressTooltip`, `charProgressStatTags`) are now a "Reminders" section at the top of the Character tab. `/p13 build` opens Character. Chat texts and tooltips say "/p13 > Character".
+- Overlap left as is (user to decide): Character's Class section and Progression both show the talent plan / unspent points / trainer.
+- NOT tested in game. No new files: /reload is enough.
+
+## v0.34.0 (2026-12-06) - Farming fully adopted: no more "0xFarm"
+- User: "0xfarm shouldn't be a thing any longer, everything should be adopted by p13tweaks". Chose: farm screens inside the /p13 Farming tab; delete the old leftovers.
+- **Farming tab**: the old farm window's pages (Zone / Wealth / Options / mob page) are now the tab's content (`ns.customPages.farm` in Farm/UI.lua, built the first time the tab shows, since ns.DB isn't ready when /p13's window is made). Options.lua LAYOUT tabs can have `width`; the window widens to 150+620 on Farming and goes back on other tabs. `ns.ToggleUI` opens /p13 on Farming (shift-click P13 minimap button, right-click the tracker, `/p13 farm`). Farm/P13Page.lua deleted.
+- **Names**: chat lines now use the P13Tweaks prefix; tracker title and map legend say "Farming"; frames are P13FarmGuide / P13FarmConfirm / P13FarmExport (confirm and export at FULLSCREEN_DIALOG, above /p13); `/0xfarm` and `/oxf` replaced by `/p13 farm [zone|drops|export|map|grid|announce|reset]`; Auctionator caller "P13Tweaks".
+- **Data**: `P13TweaksDB.farm` (was global OxFarmDB) and `P13TweaksDB.farmArchives` (was OxFarmArchives); .toc SavedVariables is just P13TweaksDB again. The saved file was rewritten with the game closed and checked with Lua 5.1 (all 154 P13 keys identical, farm and archives identical, 2010 kills). Core.lua still moves leftover OxFarm globals if any exist. Backup: `P13Tweaks.lua.pre-farm-migrate`.
+- **Deleted** (user OK'd): WTF `0xFarm.lua`, `.bak`, `.pre-farm-merge`. The Desktop 0xFarm folders were already gone.
+- Farm/HANDOFF.md rewritten as the farming handoff. Full game restart needed (toc changed). NOT tested in game.
+
+## v0.33.1 (2026-12-06) - One minimap button
+- User: "it still has its own minimap button". 0xFarm's "0x" minimap button is gone (Farm/Minimap.lua deleted, option `farmMinimapButton` removed). Shift-click on the P13 minimap button opens the 0xFarm window (tooltip says so); the farm map overlay is switched in the 0xFarm window's Options tab. /p13 > Farming now only has the explanation and the "Open the 0xFarm window" button. `OxFarmDB.minimapAngle` is left unused in the saved data. NOT tested in game.
+
+## v0.33.0 (2026-12-06) - 0xFarm merged into P13Tweaks (code and saved data)
+- User: "merge everything including the data into this project; the git repo may not need to keep the actual data but I would like it imported". This reverses the 0.31.129 split: farming lives in P13Tweaks again, as the 0xFarm module.
+- **Code**: all 16 Lua files of the standalone 0xFarm addon (v0.35.2, Desktop\0xFarm, never in git) copied unchanged into **Farm/** and loaded from both .toc files after Features\MinimapButton.lua, in 0xFarm's own order. No `ns.` name collides with P13Tweaks (checked: 105 vs 92 names, none shared). Only changes: texture paths now `Interface\AddOns\P13Tweaks\Media\` (Media/Dot.tga added; Blob.tga was byte-identical), and the "0x" minimap button can be hidden (removed altogether in 0.33.1).
+- **Farm/HANDOFF.md** is 0xFarm's own handoff (files, Forever quirks, the user's UI preferences for it, open items), updated for the merge. Read it before working on farming.
+- **/p13 > Farming** tab (Farm/P13Page.lua): option `farmMinimapButton` (default on) and an "Open the 0xFarm window" button. 0xFarm keeps its own window, slash commands (`/0xfarm`, `/oxf`), chat prefix and options.
+- **Saved data**: `## SavedVariables: P13TweaksDB, OxFarmDB, OxFarmArchives`. The contents of `WTF\...\SavedVariables\0xFarm.lua` (5 MB: 2002 kills, ~265k table entries) were appended to `P13Tweaks.lua` while the game was closed; checked with Lua 5.1 that both files load to the same OxFarmDB. Backups next to them: `P13Tweaks.lua.pre-farm-merge`, `0xFarm.lua.pre-farm-merge`. The data is not in git (it lives in WTF).
+- The junction `_forever_\Interface\AddOns\0xFarm` was removed (only the link; Desktop\0xFarm is untouched), so the old addon can't load alongside and fight over OxFarmDB.
+- Needs a **full game restart** (new files and SavedVariables line). NOT tested in game.
 
 ## v0.32.1 (2026-12-05) - Rotation: mob-health learner skips secret values
 - In-game error `Rotation.lua:322: attempt to compare local 'hp' (a secret number value...)` from NAME_PLATE_UNIT_ADDED in combat. `NoteMob` now skips when UnitLevel, UnitHealthMax or UnitGUID is a secret value (`issecretvalue`, same pattern as SpellReady/SlotReady). The mob is learned next time it's seen out of combat. Not tested in game.
