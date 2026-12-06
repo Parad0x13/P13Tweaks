@@ -1,4 +1,11 @@
-# P13Tweaks – Handoff (2026-12-06, v0.35.2)
+# P13Tweaks – Handoff (2026-12-06, v0.35.5)
+
+## v0.35.3 - v0.35.5 (2026-12-06) - Farming map toggles on the tab; fixed window width
+- User: "put the show farm information for the map in the farm section of p13 menu". The three map checkboxes (survey overlay, shade visited squares, wealth heatmap) moved from the Farming tab's Options sub-page to a "Map" section at the top of the Farming tab (Options.lua LAYOUT). They are registered options `farmShowMap` / `farmShowGrid` / `farmWealthHeat` (Farm/Core.lua `MAP_OPTIONS`) that mirror `P13TweaksDB.farm.showMap/showGrid/wealthHeat`: copied from the farm data at load, written back in onChange. `/p13 farm map|grid` go through `ns:Set` so the checkboxes follow.
+- 0.35.4: the farm page was drawn over those checkboxes (user screenshot). `ns.customPages.farm(parent, top)` now passes `top` to `Build`, which anchors the farm page below them.
+- 0.35.5: user: "Don't have the p13 menu switch sizes as you change tabs. Keep the size for Farming tab for now". The window is always the widest tab's width (Farming, 620). Plain tabs stretch to it (options still 470 wide, scrollbar at the right edge); custom pages (Character, Progression, Rotation) keep their own width.
+- Side note: the user's "game says b when I press Q" was a stray `b` line in their account-wide Food macro, fixed by them in /macro. Not an addon bug.
+- NOT tested in game; /reload is enough.
 
 ## v0.35.2 (2026-12-06) - new "Misc" tab; Reminders moved there
 - User: "Create a section of the p13 panel for 'Misc' where we will put stuff I want but don't have a place for yet", then move Character's Reminders into it. New last tab "Misc" (icon INV_Misc_Gear_01) in Options.lua LAYOUT, holding the "Reminders" section (`charProgressNotify`, `charProgressTooltip`, `charProgressStatTags`). Character tab now has no option sections, only its page. Future homeless options go in Misc.

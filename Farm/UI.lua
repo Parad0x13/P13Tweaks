@@ -943,10 +943,8 @@ local function BuildOptions(parent)
         return b
     end
 
-    Label("Map")
-    Check("Show the survey overlay on the world map", "showMap")
-    Check("Also shade visited squares (green = done, grey = waiting for respawns)", "showGrid")
-    Check("Wealth heatmap: confirmed spawn locations by gold per hour (map and minimap)", "wealthHeat")
+    -- (the Map checkboxes - survey overlay, visited squares, wealth heatmap - are at the top of the Farming tab
+    -- since 0.35.3, registered in Farm/Core.lua)
     Label("Interface")
     Check("Chat message for each new spawn location", "announce")
     Check("Show the guide tracker (what to do next in this zone)", "showGuide")
@@ -1074,9 +1072,10 @@ local function OnShown()
 end
 
 -- Built inside the /p13 Farming tab's page (until 0.33 this was its own window, WIDTH x HEIGHT).
-local function Build(parent)
+local function Build(parent, top)
     win = CreateFrame("Frame", nil, parent)
-    win:SetPoint("TOPLEFT", 0, -4)
+    -- `top`: below the tab's own Map checkboxes (Options.lua draws those first, 0.35.4)
+    win:SetPoint("TOPLEFT", 0, top or -4)
     win:SetPoint("BOTTOMRIGHT", 0, 0)
 
     local TOP = -8   -- the row of page buttons (was -36 under the old window's title)
@@ -1140,10 +1139,10 @@ end
 
 -- /p13 > Farming. Built the first time the tab is shown: when /p13's window is made (ADDON_LOADED),
 -- the farm data (ns.DB, Core.lua) may not be set up yet.
-ns.customPages.farm = function(parent)
+ns.customPages.farm = function(parent, top)
     parent:HookScript("OnShow", function()
         if win or not ns.DB then return end
-        Build(parent)
+        Build(parent, top)
         OnShown()
     end)
 end

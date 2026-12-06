@@ -55,7 +55,9 @@ local LAYOUT = {
         { "Fishing", { "fishKeyOn", "fishLoud", "fishSession" } },
     } },
     -- width: the farm screens (Farm/UI.lua) are laid out 620 wide, so the window widens on this tab
-    { name = "Farming", icon = "Interface\\Icons\\INV_Misc_Coin_01", page = "farm", width = 620, sections = {} },
+    { name = "Farming", icon = "Interface\\Icons\\INV_Misc_Coin_01", page = "farm", width = 620, sections = {
+        { "Map", { "farmShowMap", "farmShowGrid", "farmWealthHeat" } },
+    } },
     { name = "Chat & keys", icon = "Interface\\Icons\\INV_Letter_15", sections = {
         { "Chat", { "chatFade", "chatFadeShowNew", "chatScrollOne" } },
         { "Keybinds", { "freeKeysInfo" } },
@@ -543,17 +545,21 @@ function ns:CreateOptionsUI()
             page:SetShown(j == i)
             buttons[j]:SetSelected(j == i)
         end
-        -- a tab with its own `width` (Farming) widens the window while it's selected
-        f:SetWidth(SIDEBAR_W + (pages[i] and pages[i].tabWidth or CONTENT_W) + 2)
         P13TweaksDB.optionsTab = i
     end
 
     local tabs = BuildTabs()
+    -- One window width for every tab (0.35.5): the widest tab's (Farming, 620), so the window doesn't jump
+    -- in size when you switch tabs. Narrower tabs keep their own layout width inside it.
+    local windowW = CONTENT_W
+    for _, tab in ipairs(tabs) do windowW = math.max(windowW, tab.width or CONTENT_W) end
     for i, tab in ipairs(tabs) do
         local page = CreateFrame("Frame", nil, f)
         page:SetPoint("TOPLEFT", SIDEBAR_W + 1, -TITLE_H - 1)
         page.tabWidth = tab.width or CONTENT_W
-        page:SetWidth(page.tabWidth)
+        -- plain tabs stretch to the window so their scrollbar sits at its right edge (the options stay 470 wide);
+        -- custom tabs keep the width they were laid out for
+        page:SetWidth((tab.page and ns.customPages[tab.page]) and page.tabWidth or windowW)
         page:SetPoint("BOTTOM", f, "BOTTOM", 0, FOOTER_H)
         page:Hide()
 
@@ -611,7 +617,7 @@ function ns:CreateOptionsUI()
         local screenH = UIParent:GetHeight() or 800
         f:SetHeight(math.max(300, math.floor(screenH * HEIGHT_FRACTION)))
     end
-    f:SetWidth(SIDEBAR_W + CONTENT_W + 2)
+    f:SetWidth(SIDEBAR_W + windowW + 2)
     FitHeight()
 
     -- (for /p13 commands that open a tab by name)

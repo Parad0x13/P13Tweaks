@@ -436,12 +436,10 @@ ns:RegisterCommand("farm", "farming tab; farm zone | drops | export [points|loot
         DB.announce = not DB.announce
         Say("chat announcements " .. (DB.announce and "on" or "off"))
     elseif cmd == "map" then
-        DB.showMap = not DB.showMap
-        ns.Changed()
+        ns:Set("farmShowMap", not DB.showMap)
         Say("world map overlay " .. (DB.showMap and "on" or "off"))
     elseif cmd == "grid" then
-        DB.showGrid = not DB.showGrid
-        ns.Changed()
+        ns:Set("farmShowGrid", not DB.showGrid)
         Say("visited cells on the map " .. (DB.showGrid and "shown" or "hidden"))
     elseif cmd == "reset" then
         if arg == "all" then
@@ -458,6 +456,31 @@ ns:RegisterCommand("farm", "farming tab; farm zone | drops | export [points|loot
 end)
 
 ------------------------------------------------------------------------------------------------------
+-- /p13 > Farming > Map checkboxes (0.35.3). The farm code reads P13TweaksDB.farm.<farmKey>; the option keys
+-- are a mirror of it, copied from the farm data when it loads and written back on every change.
+
+local MAP_OPTIONS = {
+    { key = "farmShowMap", farmKey = "showMap", default = true,
+      label = "Show the farming survey on the world map",
+      tooltip = "Draws the farming survey on the world map: where to go next to finish mapping the zone, and the spawn locations found so far. (/p13 farm map)" },
+    { key = "farmShowGrid", farmKey = "showGrid", default = false,
+      label = "Also shade visited squares",
+      tooltip = "Shades the squares you've been through: green = done, grey = waiting for respawns. (/p13 farm grid)" },
+    { key = "farmWealthHeat", farmKey = "wealthHeat", default = false,
+      label = "Wealth heatmap (gold per hour)",
+      tooltip = "Colours the confirmed spawn locations by how much gold per hour their mobs are worth, on the world map and the minimap." },
+}
+for _, o in ipairs(MAP_OPTIONS) do
+    ns:RegisterOption({
+        key = o.key, type = "toggle", label = o.label, tooltip = o.tooltip, default = o.default,
+        onChange = function(v)
+            if not DB then return end
+            DB[o.farmKey] = v and true or false
+            ns.Changed()
+            ns:RefreshOptions()
+        end,
+    })
+end
 
 local f = CreateFrame("Frame")
 f:RegisterEvent("ADDON_LOADED")
@@ -476,6 +499,7 @@ f:SetScript("OnEvent", function(self, event, arg)
         DB.total = DB.total or 0
         if DB.announce == nil then DB.announce = true end
         if DB.showMap == nil then DB.showMap = true end
+        for _, o in ipairs(MAP_OPTIONS) do P13TweaksDB[o.key] = DB[o.farmKey] and true or false end
         ns.DB = DB
         ns.ArchiveInit()
         PurgeUnfarmable()
