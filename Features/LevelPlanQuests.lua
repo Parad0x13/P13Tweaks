@@ -21,6 +21,17 @@ local HANDIN_NEAR = 150     -- yards: things this close (taking, handing in, obj
 local SAME_SPOT = 30        -- yards: an objective this close to the last person you talked to stays in their step
 local AMBIENT = { [31] = true, [188] = true }
 local MAX_ROUNDS = 80
+local ZONE_BIAS = 1.3       -- a batch in another zone must give 30% more XP per second than the best one in yours
+-- Finish what you started: a quest in your log is worth up to COMMIT x its XP more, in proportion to how much
+-- of it is done (half done: +25%) - so a replan (a ding, a new goal) doesn't drop work the plan asked for.
+local COMMIT = 0.5
+-- Started quests the plan still leaves out become an optional line ("Optional: finish ...") when finishing
+-- them from somewhere the plan goes anyway takes at most this many seconds.
+local LEFTOVER_S = 180
+-- Killing mobs is the last resort: a batch of quests is taken while its real XP rate is at least QUEST_FIRST x
+-- what grinding would give (so a somewhat slower quest route still wins). When nothing makes even that, the
+-- plan grinds ONE level (LevelPlanGrind) and looks for quests again - higher-level quests open up as you go.
+local QUEST_FIRST = 0.6
 
 -- QuestieDB friendlyToFaction: "A" / "H" = that faction's own NPC; "AH" = neutral to both (wolves, boars:
 -- you can attack them, they just don't attack first). Only your own faction's NPCs count as friendly.
@@ -213,7 +224,7 @@ local function ObjInfo(lib, id, cont)
     return e or nil
 end
 
-local dangerGrid = {}   -- cont -> { ["cx:cy"] = highest effective level of hostile mobs there }
+local dangerGrid = {}   -- cont -> { ["cx:cy"] = { [effective level] = spawns of hostile mobs at that level } }
 local function BuildDanger(lib, cont)
     if dangerGrid[cont] then return dangerGrid[cont] end
     local grid = {}
@@ -236,7 +247,10 @@ local function BuildDanger(lib, cont)
                                 local wx, wy, _, c = World(zone, p[1], p[2])
                                 if c == cont then
                                     local key = math.floor(wx / DCELL) .. ":" .. math.floor(wy / DCELL)
-                                    if (grid[key] or 0) < eff then grid[key] = eff end
+                                    -- per cell: how many spawns there are of each danger level
+                                    local cell = grid[key]
+                                    if not cell then cell = {}; grid[key] = cell end
+                                    cell[eff] = (cell[eff] or 0) + 1
                                 end
                             end
                         end
@@ -248,13 +262,22 @@ local function BuildDanger(lib, cont)
     dangerGrid[cont] = grid
     return grid
 end
+-- The danger at a place: the highest level that has at least DANGER_MIN spawns around it. A lone spawn - a
+-- rare, a wandering elite, an event NPC (Forever's level-60 "Harvest Golem V000-A" near Brill, the Fallen
+-- Hero at the Bulwark) - doesn't make a whole area off limits; a camp of them does.
+local DANGER_MIN = 3
 local function DangerAt(grid, pt)
-    local cx, cy, worst = math.floor(pt[1] / DCELL), math.floor(pt[2] / DCELL), 0
+    local cx, cy = math.floor(pt[1] / DCELL), math.floor(pt[2] / DCELL)
+    local counts = {}
     for dx = -1, 1 do
         for dy = -1, 1 do
-            local v = grid[(cx + dx) .. ":" .. (cy + dy)]
-            if v and v > worst then worst = v end
+            local cell = grid[(cx + dx) .. ":" .. (cy + dy)]
+            if cell then for eff, n in pairs(cell) do counts[eff] = (counts[eff] or 0) + n end end
         end
+    end
+    local worst = 0
+    for eff, n in pairs(counts) do
+        if n >= DANGER_MIN and eff > worst then worst = eff end
     end
     return worst
 end
@@ -308,6 +331,13 @@ end
 local PROFESSION_SORTS = { [-373] = true, [-371] = true, [-324] = true, [-304] = true, [-264] = true, [-201] = true,
     [-182] = true, [-181] = true, [-121] = true, [-101] = true, [-24] = true }
 local TRAINER_FLAG = 16
+-- Holiday and world-event quests (QuestieDB's zoneOrSort, src/corrections/enum/quests.lua): their givers only
+-- appear while the event runs, so they're never planned - e.g. "Investigate the Scourge of the Undercity"
+-- (Scourge Invasion, -368) was sent as a step with nobody there to give it.
+local EVENT_SORTS = { [-404] = true, [-402] = true, [-378] = true, [-376] = true, [-375] = true, [-374] = true,
+    [-370] = true, [-369] = true, [-368] = true, [-367] = true, [-366] = true, [-365] = true, [-364] = true,
+    [-284] = true, [-241] = true, [-41] = true, [-25] = true, [-22] = true, [-21] = true,
+    [-662] = true, [-644] = true, [-641] = true }
 local function IsProfessionQuest(lib, q, classes)
     if G(lib.Quest, q, "requiredSkill") then return true end
     if PROFESSION_SORTS[G(lib.Quest, q, "zoneOrSort") or 0] then return true end
@@ -479,8 +509,17 @@ local function FitToLog(m, q)
     local copy = {}
     for k, v in pairs(m) do copy[k] = v end
     copy.areas, copy.start, copy.inLog = {}, nil, true
-    if C_QuestLog.IsComplete and C_QuestLog.IsComplete(q) then return copy end
+    if C_QuestLog.IsComplete and C_QuestLog.IsComplete(q) then copy.progress = 1; return copy end
     local ok, objs = pcall(C_QuestLog.GetQuestObjectives, q)
+    -- how far along you are (0-1, the average of the objectives): work already put in (see Commitment)
+    if ok and type(objs) == "table" and #objs > 0 then
+        local sum = 0
+        for _, o in ipairs(objs) do
+            local need = o.numRequired or 0
+            sum = sum + ((o.finished and 1) or (need > 0 and math.min((o.numFulfilled or 0) / need, 1)) or 0)
+        end
+        copy.progress = sum / #objs
+    end
     for _, a in ipairs(m.areas) do
         local keep = a
         if ok and type(objs) == "table" then
@@ -532,16 +571,17 @@ local function Plan(a)
     local grid = BuildDanger(lib, cont)
 
     -- the highest level of hostile mobs around a quest's places (its start, objectives and hand-in)
+    -- (only the places you go out to - objectives - count: quest givers and hand-ins stand in towns and camps
+    -- of your own side, and the NPCs around them were ruling out every quest in Brill and the Sepulcher)
     local function SetDanger(m)
-        local pts = { m.finish }
-        if m.start then pts[#pts + 1] = m.start end
+        local pts = {}
         for _, ar in ipairs(m.areas) do if ar.pt then pts[#pts + 1] = ar.pt end end
         m.danger = 0
         for _, p in ipairs(pts) do m.danger = math.max(m.danger, DangerAt(grid, p)) end
     end
 
     -- 1. every quest this character could do on the way to the goal
-    local models, itemStarts = {}, {}
+    local models, itemStarts, buildFail = {}, {}, {}
     local lowQL = a.level - 9
     for _, q in ipairs(lib.Quest.GetAllIds and lib.Quest.GetAllIds() or {}) do
         Breathe()
@@ -554,6 +594,7 @@ local function Plan(a)
             local ok = (races == 0 or bit.band(races, raceBit) ~= 0) and (classes == 0 or bit.band(classes, classBit) ~= 0)
             if ok and bit.band(G(lib.Quest, q, "specialFlags") or 0, 1) ~= 0 then ok = false end   -- repeatable
             if ok and G(lib.Quest, q, "requiredMinRep") then ok = false end
+            if ok and EVENT_SORTS[G(lib.Quest, q, "zoneOrSort") or 0] then ok = false end   -- holiday / world event
             if ok then
                 local sk = G(lib.Quest, q, "requiredSkill")
                 if sk and sk[1] and (skills[sk[1]] or -1) < (sk[2] or 1) then ok = false end
@@ -565,11 +606,14 @@ local function Plan(a)
                 if sp and sp < 0 and IsPlayerSpell and IsPlayerSpell(-sp) then ok = false end
             end
             if ok then
-                local m = BuildModel(lib, q, cont, who, xpdb)
+                local m, why = BuildModel(lib, q, cont, who, xpdb)
                 if m then
                     SetDanger(m)
                     models[q] = m
                     if m.item then itemStarts[#itemStarts + 1] = m end
+                elseif a.map and areaMap[G(lib.Quest, q, "zoneOrSort") or 0] == a.map then
+                    -- a quest of the zone you're in that can't be modelled: why (saved with /p13 snapshot)
+                    buildFail[q] = (G(lib.Quest, q, "name") or "?") .. ": " .. tostring(why)
                 end
             end
         end
@@ -578,7 +622,8 @@ local function Plan(a)
     -- 2. the quest log
     local st = { L = a.level, x = a.xp or 0, pos = { a.wx, a.wy, a.map, a.x, a.y }, done = {}, active = {}, hinted = {} }
     local nLog = C_QuestLog.GetNumQuestLogEntries and C_QuestLog.GetNumQuestLogEntries() or 0
-    local diag = { skipped = {}, used = {} }   -- why quests in your log are left out (saved with /p13 snapshot)
+    -- why quests in your log are left out, and why the plan fell back on mobs (saved with /p13 snapshot)
+    local diag = { skipped = {}, used = {}, noQuests = {}, buildFail = buildFail, rejected = {} }
     for i = 1, nLog do
         local info = C_QuestLog.GetInfo(i)
         local q = info and not info.isHeader and info.questID
@@ -628,6 +673,28 @@ local function Plan(a)
         if m.danger > st.L + DANGER then return false end
         return not TooHard(m)
     end
+    -- The same checks as Available, saying which one fails (for the snapshot's diagnostics).
+    local function WhyNot(m)
+        if Done(m.id) then return "done" end
+        if Active(m.id) then return "in your log" end
+        if m.req > st.L then return "needs level " .. m.req end
+        if m.maxL and m.maxL > 0 and st.L > m.maxL then return "only up to level " .. m.maxL end
+        if m.item then return "starts from a drop" end
+        for _, e in ipairs(m.ex or {}) do if Done(e) or Active(e) then return "excluded by " .. e end end
+        if m.pre1 and #m.pre1 > 0 then
+            local any = false
+            for _, p in ipairs(m.pre1) do if Done(p) then any = true; break end end
+            if not any then return "needs quest " .. table.concat(m.pre1, "/") end
+        end
+        for _, p in ipairs(m.preG or {}) do if not Done(p) then return "needs quest " .. p end end
+        if m.danger > st.L + DANGER then return ("danger: level %d mobs near its places"):format(m.danger) end
+        for _, ar in ipairs(m.areas) do
+            if ar.kind == "kill" and (ar.boss or ar.M > st.L + 2 or (ar.elite and ar.maxM > st.L)) then
+                return ("too hard: %s (level %s%s%s)"):format(ar.what or "?", tostring(ar.M), ar.elite and ", elite" or "", ar.boss and ", boss" or "")
+            end
+        end
+        return "available"
+    end
     -- what doing a quest opens up: its chain (3 deep) and every quest that lists it as a pre-quest
     local unlocks = {}
     for _, m in pairs(models) do
@@ -655,6 +722,10 @@ local function Plan(a)
         bonusCache[m.id] = b / 3   -- counts a third: it isn't XP yet, and doing it costs time too
         return bonusCache[m.id]
     end
+    -- the "finish what you started" extra for a quest already in your log (see COMMIT)
+    local function Commitment(m)
+        return (m.inLog and m.progress or 0) * COMMIT * m.xp
+    end
     local function SoloCost(m, pos, L)
         local t, xp, p = 0, QuestXPAt(m, L), pos
         if m.start and not m.inLog then t = t + Dist(p, m.start) / RUN + TALK_S; p = m.start end
@@ -670,9 +741,11 @@ local function Plan(a)
     -- Walks a batch's stops (nearest ready stop next). sim = only measure. Returns time, xp, tasks.
     local function Route(batch, sim)
         local p, t, xpGot, L, x = st.pos, 0, 0, st.L, st.x
+        local tGoal   -- seconds into this route when the goal level is reached (nil: not in this route)
         local function Gain(n)
             xpGot, x = xpGot + n, x + n
             while XP_NEED[L] and x >= XP_NEED[L] do x = x - XP_NEED[L]; L = L + 1 end
+            if not tGoal and L >= goal then tGoal = t end
         end
         local seqs = {}
         for _, m in ipairs(batch) do
@@ -683,7 +756,7 @@ local function Plan(a)
             for i, s in ipairs(seq) do s.rank = i end
             seqs[#seqs + 1] = seq
         end
-        local killed, tasks, told, hinted = {}, {}, {}, st.hinted
+        local killed, tasks, hinted = {}, {}, st.hinted
         -- Whatever can be done right here goes first (nearest first: take, hand in, a campfire next to
         -- you...), before setting off anywhere - the loop may come back this way, but don't wait for it.
         local fixed, q = {}, p
@@ -748,12 +821,10 @@ local function Plan(a)
                     t = t + TALK_S
                 end
                 if not sim then
-                    if not told[m.id] then
-                        told[m.id] = { kind = "complete", q = m.id, name = m.name, map = w[3], at = { w[4], w[5] }, parts = {}, expL = L }
-                        tasks[#tasks + 1] = told[m.id]
-                    end
-                    local parts = told[m.id].parts
-                    parts[#parts + 1] = ar.desc
+                    -- one line per objective (its own place, count and tick); `what` = the item / mob / object
+                    -- name, matched against the game's objective text to tell when this one is done
+                    tasks[#tasks + 1] = { kind = "complete", q = m.id, name = m.name, map = w[3], at = { w[4], w[5] },
+                        text = ar.desc, what = ar.what, expL = L }
                     -- quests that start from something these mobs drop: a "right-click it" hint
                     if ar.kind == "kill" then
                         for _, im in ipairs(itemStarts) do
@@ -778,11 +849,30 @@ local function Plan(a)
                     st.done[m.id] = true
                     st.active[m.id] = nil
                     tasks[#tasks + 1] = { kind = "turnin", q = m.id, name = m.name, npc = m.finishName, map = w[3], at = { w[4], w[5] }, expL = L }
+                    -- What this hand-in unlocks right here (the same NPC, or someone beside them): take it now,
+                    -- while you're standing there, rather than in a later batch after walking off somewhere -
+                    -- if it's worth doing at all (at least the questing bar). Its objectives are planned later.
+                    local bar = QUEST_FIRST * 0.6 * (ns.KillXP and ns.KillXP(L, L) or (5 * L + 45)) / (KILL_S + 8)
+                    for q2 in pairs(unlocks[m.id] or {}) do
+                        local m2 = models[q2]
+                        if m2 and m2.start and m2.req <= L and Dist(m2.start, w) < HANDIN_NEAR and Available(m2) then
+                            local t2, xp2 = SoloCost(m2, m2.start, L)
+                            if xp2 / math.max(t2, 1) >= bar then
+                                t = t + TALK_S
+                                tasks[#tasks + 1] = { kind = "accept", q = m2.id, name = m2.name, npc = m2.startName,
+                                    map = m2.start[3], at = { m2.start[4], m2.start[5] }, expL = L }
+                                -- from here on it's a quest in your log (no start to walk to)
+                                local c = {}
+                                for k, v in pairs(m2) do c[k] = v end
+                                c.start, c.inLog, c.progress = nil, true, 0
+                                st.active[q2] = c
+                            end
+                        end
+                    end
                 end
             end
         end
-        for _, tk in pairs(told) do tk.text = table.concat(tk.parts, "; "); tk.parts = nil end
-        return t, xpGot, p, L, x, tasks
+        return t, xpGot, p, L, x, tasks, tGoal
     end
 
     local steps, minutes = {}, 0
@@ -819,7 +909,7 @@ local function Plan(a)
     -- Picks the next batch of quests (nil: nothing beats grinding).
     local function ChooseBatch()
         local L = st.L
-        local grindRate = 0.6 * (ns.KillXP and ns.KillXP(L, L) or (5 * L + 45)) / (KILL_S + 8)
+        local grindRate = QUEST_FIRST * 0.6 * (ns.KillXP and ns.KillXP(L, L) or (5 * L + 45)) / (KILL_S + 8)
         -- A quest's worth is judged once you're there (its own start -> objectives -> hand-in): the trip
         -- to it is shared by every quest done in that place, so it's counted for the whole batch below,
         -- not against each quest alone - otherwise from a city every quest looked worse than grinding.
@@ -828,7 +918,7 @@ local function Plan(a)
             local here = m.start and not m.inLog and m.start or (m.areas[1] and m.areas[1].pt) or m.finish
             local t, xp = SoloCost(m, here, L)
             local trip = Dist(st.pos, here) / RUN
-            local bonus = ChainBonus(m)
+            local bonus = ChainBonus(m) + Commitment(m)
             return (xp + bonus) / math.max(t, 1), (xp + bonus) / math.max(t + trip / 3, 1)
         end
         local cands, extras = {}, {}   -- extras: too slow on their own, but maybe on the way
@@ -848,7 +938,28 @@ local function Plan(a)
                 cands[#cands + 1] = { rate = rate, seed = seed, m = m }
             end
         end
-        if #cands == 0 then return nil end
+        if #cands == 0 then
+            local top = extras[1] and extras[1].rate or 0
+            for _, e in ipairs(extras) do top = math.max(top, e.rate) end
+            diag.noQuests[#diag.noQuests + 1] = ("level %d: no quest beats the bar (%d available, best %.2f XP/s, bar %.2f)")
+                :format(L, #extras, top, grindRate)
+            -- the 25 nearest quests and what keeps each one out (once per level)
+            if not diag.rejected[L] then
+                local near = {}
+                for _, m in pairs(models) do
+                    local p = m.start or (m.areas[1] and m.areas[1].pt) or m.finish
+                    if p then near[#near + 1] = { d = Dist(st.pos, p), m = m } end
+                end
+                table.sort(near, function(x, y) return x.d < y.d end)
+                local out = {}
+                for i = 1, math.min(25, #near) do
+                    local m = near[i].m
+                    out[i] = ("%s [q%d] %d yd: %s"):format(m.name, m.id, math.floor(near[i].d), WhyNot(m))
+                end
+                diag.rejected[L] = out
+            end
+            return nil
+        end
         table.sort(cands, function(x, y) return x.seed > y.seed end)
 
         local function MakeBatch(best)
@@ -869,23 +980,42 @@ local function Plan(a)
             end
             return batch
         end
-        local function Value(b)   -- time, XP + what it opens up, XP alone
+        local function Value(b)   -- time, XP + what it opens up, XP alone (plus the started-work extra)
             local t, xp = Route(b, true)
             local raw = xp
-            for _, m in ipairs(b) do xp = xp + ChainBonus(m) end
+            for _, m in ipairs(b) do
+                local c = Commitment(m)
+                xp, raw = xp + ChainBonus(m) + c, raw + c
+            end
             return t, xp, raw
         end
         -- a batch, trip there and all, must still beat killing mobs (which also needs a walk - hence the 0.6
         -- in grindRate) on its real XP; the best of those wins. None: grinding takes over from here.
-        local best, bestRate
+        -- Stay where you are unless elsewhere is clearly better: a batch in another zone than the one you're
+        -- in has to beat the best batch in this zone by ZONE_BIAS (the walk is counted already, but a new
+        -- zone also means new paths, flight points, mobs you don't know - things the numbers don't see).
+        local here = st.pos[3]
+        local function ZoneOf(m)
+            local p = (m.start and not m.inLog and m.start) or (m.areas[1] and m.areas[1].pt) or m.finish
+            return p and p[3]
+        end
+        local best, bestRate, homeBest, homeRate
         for i = 1, math.min(20, #cands) do
             local b = MakeBatch(cands[i].m)
             local t, xp, raw = Value(b)   -- the trip there included
             local rate = xp / math.max(t, 1)
-            if raw / math.max(t, 1) >= grindRate and (not bestRate or rate > bestRate) then best, bestRate = b, rate end
+            if raw / math.max(t, 1) >= grindRate then
+                if not bestRate or rate > bestRate then best, bestRate = b, rate end
+                if here and ZoneOf(b[1]) == here and (not homeRate or rate > homeRate) then homeBest, homeRate = b, rate end
+            end
             Breathe()
         end
-        if not best then return nil end
+        if not best then
+            diag.noQuests[#diag.noQuests + 1] = ("level %d: %d quests pass, but no batch of them does once the walk is counted (bar %.2f XP/s)")
+                :format(L, #cands, grindRate)
+            return nil
+        end
+        if homeBest and best ~= homeBest and homeRate * ZONE_BIAS >= bestRate then best = homeBest end
         -- on the way: any other good quest whose extra XP is worth at least half the batch's rate for the
         -- extra time it adds to the route (e.g. a breadcrumb to the town you're heading to anyway)
         local inBatch = {}
@@ -932,6 +1062,7 @@ local function Plan(a)
     end
 
     local rounds = 0
+    local goalMinutes
     while st.L < goal and rounds < MAX_ROUNDS do
         rounds = rounds + 1
         -- finished quests handed in right where you stand are a round of their own, so whatever they
@@ -941,11 +1072,65 @@ local function Plan(a)
             if #m.areas == 0 and Dist(m.finish, st.pos) < HANDIN_NEAR then best[#best + 1] = m end
         end
         if #best == 0 then best = ChooseBatch() end
-        if not best then break end
-        local t, _, p, L2, x2, tasks = Route(best, false)
-        minutes = minutes + t / 60
-        st.pos, st.L, st.x = p, L2, x2
-        AddSteps(tasks)
+        if not best then
+            -- No quest worth it at this level: grind ONE level (the mob planner picks the spot), then look for
+            -- quests again - quests too high for you now are often fine one level up.
+            local gSteps, gMin, waited
+            if ns.GenerateGrindPlan then
+                ns.GenerateGrindPlan({ level = st.L, xp = st.x, rested = 0, cont = cont, wx = st.pos[1], wy = st.pos[2],
+                    goal = st.L + 1 }, function(s, m) gSteps, gMin, waited = s, m, true end)
+                -- the mob planner works on its own ticker; give up after 30 s (an error there never calls back)
+                local giveUp = GetTime() + 30
+                while not waited and GetTime() < giveUp do coroutine.yield() end
+                budgetStart = debugprofilestop()
+            end
+            local task = type(gSteps) == "table" and gSteps[1] and gSteps[1].tasks[1]
+            if not (task and task.map and task.at and type(gMin) == "number") then break end   -- no spot: stop here
+            local w = MapWorld(task.map, task.at)
+            if not w then break end
+            task.expL = st.L
+            for _, s in ipairs(gSteps) do steps[#steps + 1] = s end
+            cur, lastW = nil, nil   -- quests after this start a new step
+            minutes = minutes + gMin
+            st.L, st.x = st.L + 1, 0
+            st.pos = { w[1], w[2], task.map, task.at[1], task.at[2] }
+            if not goalMinutes and st.L >= goal then goalMinutes = minutes end
+            diag.noQuests[#diag.noQuests] = diag.noQuests[#diag.noQuests] and (diag.noQuests[#diag.noQuests] .. " -> one level of mobs")
+        else
+            local t, _, p, L2, x2, tasks, tGoal = Route(best, false)
+            -- the time to the goal is what plans are compared on: a batch's quests after the ding (e.g. the rest
+            -- of a long collection quest) don't make the way to the goal any slower
+            if tGoal and not goalMinutes then goalMinutes = minutes + tGoal / 60 end
+            minutes = minutes + t / 60
+            st.pos, st.L, st.x = p, L2, x2
+            AddSteps(tasks)
+        end
+    end
+
+    -- Leftovers: quests you've started that the plan still doesn't finish. When one can be finished from a
+    -- place the plan goes anyway in LEFTOVER_S or less, it's offered there as an optional line - it never
+    -- holds a step up, and doing it doesn't count as going off the plan.
+    for q, m in pairs(st.active) do
+        if m.inLog and (m.progress or 0) > 0 and not TooHard(m) and m.danger <= st.L + DANGER then
+            local bestS, bestI, bestT
+            for si, s in ipairs(steps) do
+                for ti, tk in ipairs(s.tasks) do
+                    local w = MapWorld(tk.map, tk.at)
+                    if w then
+                        local t = SoloCost(m, w, st.L)
+                        if not bestT or t < bestT then bestS, bestI, bestT = si, ti, t end
+                    end
+                end
+            end
+            if bestT and bestT <= LEFTOVER_S then
+                local first = m.areas[1] and m.areas[1].pt or m.finish
+                local left = "hand it in to " .. (m.finishName or "?")
+                if #m.areas > 0 then left = "the rest, then " .. left end
+                table.insert(steps[bestS].tasks, bestI + 1, { kind = "turnin", optional = true, leftover = true,
+                    q = q, name = m.name, npc = m.finishName, map = first[3], at = { first[4], first[5] },
+                    text = ("Optional: finish %s - %s (+%d XP)"):format(m.name, left, math.floor(QuestXPAt(m, st.L))) })
+            end
+        end
     end
 
     -- titles
@@ -965,7 +1150,49 @@ local function Plan(a)
     end
     for q in pairs(st.active) do diag.used[q] = "still in the log at the end of the plan" end
     diag.rounds = rounds
-    return steps, { level = st.L, xp = st.x, cont = cont, wx = st.pos[1], wy = st.pos[2], diag = diag }, minutes
+    return steps, { level = st.L, xp = st.x, cont = cont, wx = st.pos[1], wy = st.pos[2], diag = diag,
+                    goalMinutes = goalMinutes }, minutes
+end
+
+-- Finished quests in your log that hand in on continent `cont`, for LevelPlan's other-continent plans (hand
+-- them in on the way to the dock). Quick and synchronous (no coroutine: BuildModel doesn't pause).
+-- -> { { q, name, npc, map, x, y, wx, wy, xp }, ... }  (xp = what it gives at `level`)
+function ns.ReadyHandIns(cont, level)
+    local out, lib = {}, Lib()
+    if not (lib and cont and C_QuestLog and C_QuestLog.GetNumQuestLogEntries and C_QuestLog.IsComplete) then return out end
+    areaMap = ns.LoadAreaMap and ns.LoadAreaMap() or {}
+    local xpdb, who = QuestXPTable(), { level = level }
+    for i = 1, C_QuestLog.GetNumQuestLogEntries() do
+        local info = C_QuestLog.GetInfo(i)
+        local q = info and not info.isHeader and info.questID
+        if q and q > 0 and C_QuestLog.IsComplete(q) then
+            local m = BuildModel(lib, q, cont, who, xpdb, true)
+            if m and m.finish then
+                local f = m.finish
+                out[#out + 1] = { q = q, name = m.name, npc = m.finishName, map = f[3], x = f[4], y = f[5],
+                                  wx = f[1], wy = f[2], xp = QuestXPAt(m, level) }
+            end
+        end
+    end
+    return out
+end
+
+-- Quests in your log whose hand-in is on continent `cont` and that aren't finished: what a trip elsewhere
+-- leaves behind (you'd come back for them). -> { [questID] = true }
+function ns.UnfinishedLogQuestsOn(cont)
+    local out, lib = {}, Lib()
+    if not (lib and cont and C_QuestLog and C_QuestLog.GetNumQuestLogEntries) then return out end
+    areaMap = ns.LoadAreaMap and ns.LoadAreaMap() or {}
+    local xpdb, who = QuestXPTable(), { level = UnitLevel("player") }
+    for i = 1, C_QuestLog.GetNumQuestLogEntries() do
+        local info = C_QuestLog.GetInfo(i)
+        local q = info and not info.isHeader and info.questID
+        if q and q > 0 and not (C_QuestLog.IsComplete and C_QuestLog.IsComplete(q)) then
+            local m = BuildModel(lib, q, cont, who, xpdb, true)
+            if m and m.finish then out[q] = true end
+        end
+    end
+    return out
 end
 
 ---------------------------------------------------------------------------

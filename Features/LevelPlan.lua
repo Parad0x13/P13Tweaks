@@ -82,10 +82,30 @@ local function Progress(q, lineText)
     return #parts > 0 and table.concat(parts, ", ") or nil
 end
 
+-- One objective of a quest in your log, found by name (`what` = the item / mob / object the plan line is
+-- about): returns finished (true/false) and "n/m" when it's counted - or nil when no objective matches.
+local function Objective(q, what)
+    if not (what and OnQuest(q) and C_QuestLog and C_QuestLog.GetQuestObjectives) then return end
+    local ok, objs = pcall(C_QuestLog.GetQuestObjectives, q)
+    if not ok or type(objs) ~= "table" then return end
+    local w = what:lower()
+    for _, o in ipairs(objs) do
+        if o.text and o.text:lower():find(w, 1, true) then
+            local need = o.numRequired or 0
+            local count = need > 1 and ("%d/%d"):format(math.min(o.numFulfilled or 0, need), need) or nil
+            return o.finished and true or false, count
+        end
+    end
+end
+
 local function TaskDone(t)
     if t.kind == "accept" then return OnQuest(t.q) or QuestDone(t.q) end
     if t.kind == "turnin" then return QuestDone(t.q) end
-    if t.kind == "complete" then return QuestDone(t.q) or QuestReady(t.q) end
+    if t.kind == "complete" then
+        if QuestDone(t.q) or QuestReady(t.q) then return true end
+        local done = Objective(t.q, t.what)   -- one objective's line: ticked when that objective is done
+        return done or false
+    end
     if t.kind == "level" then return UnitLevel("player") >= t.level end
     if t.kind == "travel" or t.kind == "hearth" then
         local map = C_Map.GetBestMapForUnit and C_Map.GetBestMapForUnit("player")
@@ -150,7 +170,8 @@ end
 -- Not keyed on position or level: walking and levelling up mustn't reshuffle the plan. quest.gen goes up
 -- when it should be worked out again (see Update and the events).
 local quest = { key = nil, steps = nil, endState = nil, minutes = nil, working = false, err = nil, gen = 0, planned = {},
-                readySeen = {} }   -- quests in your log that were already finished when the plan was made
+                readySeen = {},    -- quests in your log that were already finished when the plan was made
+                earlySeen = {} }   -- planned quests finished before their step (each replans once)
 
 -- Quests in your log with every objective done.
 local function ReadyInLog()
@@ -179,6 +200,7 @@ local function QuestSteps(from)
                 for _, t in ipairs(s.tasks) do if t.q then quest.planned[t.q] = true end end
             end
             quest.readySeen = ReadyInLog()
+            wipe(quest.earlySeen)
         else
             quest.err = endState
         end
@@ -215,6 +237,11 @@ local CROSSING_S = 240      -- seconds: waiting for the zeppelin / boat and the 
 local HEARTH_S = 15         -- seconds: casting the hearthstone and the loading screen
 local HEARTH_ITEM = 6948
 local KILL_EVERY_S = 28     -- grinding: a kill every ~28 s, walking included (as LevelPlanGrind reckons)
+local HANDIN_DETOUR = 600   -- yards: a finished quest is handed in on the way to the dock if it adds at most this
+local EARLY_NEAR = 80       -- yards: a later step's hand-in this close to the current step is shown in it once finished
+-- Staying put wins unless the other continent is clearly quicker: its time (trip, hand-ins on the way and the
+-- trip back for quests left here included) must be under AWAY_BIAS x the time here.
+local AWAY_BIAS = 0.75
 
 local function Points(npc)   -- an NPC's spawns as { map, x, y, cont, wx, wy }
     local out, areaMap = {}, ns.LoadAreaMap and ns.LoadAreaMap() or {}
@@ -293,7 +320,7 @@ local function Crossings(cont, wx, wy)
                         local what = a.kind == "Shipmaster" and "boat" or "zeppelin"
                         tasks[#tasks + 1] = { kind = "travel", cont = b.cont, map = a.map, at = { a.x, a.y }, npc = a.name,
                             text = ("Take the %s to %s (%s)"):format(what, MapName(b.map), a.name) }
-                        best[key] = { cont = b.cont, arrive = b, seconds = secs, tasks = tasks }
+                        best[key] = { cont = b.cont, arrive = b, depart = a, viaHearth = viaHearth, seconds = secs, tasks = tasks }
                     end
                 end
             end
@@ -319,6 +346,8 @@ local function TotalXP(level, xp)
 end
 -- Seconds to the goal: the quest plan, then mobs for whatever's left.
 local function SecondsToGoal(minutes, endState, goal)
+    -- the plan knows when it reaches the goal: quests after the ding don't count
+    if endState and endState.goalMinutes then return endState.goalMinutes * 60 end
     local s = (minutes or 0) * 60
     if endState and endState.level < goal then
         local left = TotalXP(goal, 0) - TotalXP(endState.level, endState.xp)
@@ -336,31 +365,70 @@ local function AwayPlan(from)
     local key = table.concat({ from.goal, from.cont, quest.gen }, ":")
     if away.key == key then return away.best, away.working end
     away.key, away.best, away.working, away.pending = key, nil, false, 0
+    -- Quests you'd leave behind here: ones this continent's plan uses (or keeps for after the goal) that
+    -- aren't finished. Going away means coming back for them, so the trip back is charged.
+    local leftBehind = false
+    local homeUsed = quest.endState and quest.endState.diag and quest.endState.diag.used or {}
+    for q in pairs(ns.UnfinishedLogQuestsOn and ns.UnfinishedLogQuestsOn(from.cont) or {}) do
+        if quest.planned[q] or homeUsed[q] then leftBehind = true; break end
+    end
+    local ready = ns.ReadyHandIns and ns.ReadyHandIns(from.cont, from.level) or {}
     for _, c in ipairs(Crossings(from.cont, from.wx, from.wy)) do
         local b = c.arrive
-        local args = { level = from.level, xp = from.xp, rested = from.rested, cont = b.cont, wx = b.wx, wy = b.wy,
-                       map = b.map, x = b.x, y = b.y, goal = from.goal,
-                       profQuests = ns:Get("levelPlanProfQuests") and true or false }
-        away.working, away.pending = true, away.pending + 1
-        ns.GenerateQuestPlan(args, function(steps, endState, minutes)
-            if away.key ~= key then return end
-            away.pending = away.pending - 1
-            if steps then
-                local secs = c.seconds + SecondsToGoal(minutes, endState, from.goal)
-                if not away.best or secs < away.best.seconds then
-                    away.best = { travel = c, steps = steps, endState = endState, minutes = minutes + c.seconds / 60, seconds = secs }
+        -- Finished quests are handed in on the way to the dock first (nearest first, each one only if it
+        -- adds at most HANDIN_DETOUR yards to the walk). Their XP is yours before you board.
+        local level, xp, pre, extra = from.level, from.xp, {}, 0
+        if c.depart and not c.viaHearth and #ready > 0 then
+            local px, py, dock, left = from.wx, from.wy, c.depart, {}
+            for _, h in ipairs(ready) do left[#left + 1] = h end
+            local function D(ax, ay, bx, by) return math.sqrt((ax - bx) ^ 2 + (ay - by) ^ 2) end
+            while #left > 0 do
+                local bestI, bestD
+                for i, h in ipairs(left) do
+                    local detour = D(px, py, h.wx, h.wy) + D(h.wx, h.wy, dock.wx, dock.wy) - D(px, py, dock.wx, dock.wy)
+                    if detour <= HANDIN_DETOUR and (not bestD or detour < bestD) then bestI, bestD = i, detour end
                 end
+                if not bestI then break end
+                local h = table.remove(left, bestI)
+                extra = extra + bestD / 7 + 5
+                pre[#pre + 1] = { kind = "turnin", q = h.q, name = h.name, npc = h.npc, map = h.map, at = { h.x, h.y } }
+                px, py = h.wx, h.wy
+                xp = xp + h.xp
+                while ns.XP_NEED[level] and xp >= ns.XP_NEED[level] do xp = xp - ns.XP_NEED[level]; level = level + 1 end
             end
-            if away.pending == 0 then
-                away.working = false
-                if away.best then   -- its quests count as planned (taking one mustn't look like going off the plan)
-                    for _, s in ipairs(away.best.steps) do
-                        for _, t in ipairs(s.tasks) do if t.q then quest.planned[t.q] = true end end
+        end
+        if #pre > 0 then
+            for i = #pre, 1, -1 do table.insert(c.tasks, 1, pre[i]) end
+        end
+        local back = leftBehind and c.seconds or 0
+        -- (when the hand-ins alone reach the goal there's no reason to go anywhere: the plan here does them too)
+        if level < from.goal then
+            local args = { level = level, xp = xp, rested = from.rested, cont = b.cont, wx = b.wx, wy = b.wy,
+                           map = b.map, x = b.x, y = b.y, goal = from.goal,
+                           profQuests = ns:Get("levelPlanProfQuests") and true or false }
+            away.working, away.pending = true, away.pending + 1
+            ns.GenerateQuestPlan(args, function(steps, endState, minutes)
+                if away.key ~= key then return end
+                away.pending = away.pending - 1
+                if steps then
+                    local secs = c.seconds + extra + back + SecondsToGoal(minutes, endState, from.goal)
+                    if not away.best or secs < away.best.seconds then
+                        away.best = { travel = c, steps = steps, endState = endState, seconds = secs, back = back,
+                                      minutes = minutes + (c.seconds + extra) / 60 }
                     end
                 end
-                Update()
-            end
-        end)
+                if away.pending == 0 then
+                    away.working = false
+                    if away.best then   -- its quests count as planned (taking one mustn't look like going off the plan)
+                        for _, t in ipairs(away.best.travel.tasks) do if t.q then quest.planned[t.q] = true end end
+                        for _, s in ipairs(away.best.steps) do
+                            for _, t in ipairs(s.tasks) do if t.q then quest.planned[t.q] = true end end
+                        end
+                    end
+                    Update()
+                end
+            end)
+        end
     end
     return nil, away.working
 end
@@ -391,8 +459,10 @@ local function ActivePlan()
         -- the same from the other side of a zeppelin / boat: when that's quicker to the goal, it's the plan
         local alt, altWorking = nil, false
         if steps then alt, altWorking = AwayPlan(here) end
-        if alt and alt.seconds < 0.9 * SecondsToGoal(minutes, endState, goal) then
-            plan.steps[1] = { title = "Travel to " .. MapName(alt.travel.arrive.map), tasks = alt.travel.tasks }
+        if alt and alt.seconds < AWAY_BIAS * SecondsToGoal(minutes, endState, goal) then
+            local handIns = alt.travel.tasks[1] and alt.travel.tasks[1].kind == "turnin"
+            plan.steps[1] = { title = (handIns and "Hand in, then travel to " or "Travel to ") .. MapName(alt.travel.arrive.map),
+                              tasks = alt.travel.tasks }
             steps, endState, minutes = alt.steps, alt.endState, alt.minutes
         elseif altWorking then
             plan.note = GREY .. "(checking the other continent too...)" .. R
@@ -481,7 +551,7 @@ headerBtn:SetPoint("TOPLEFT", 6, -4)
 headerBtn:SetSize(WIDTH - 66, 18)
 local header = headerBtn:CreateFontString(nil, "OVERLAY", "GameFontNormal")
 header:SetPoint("LEFT", 4, 0)
-header:SetWidth(WIDTH - 70)
+header:SetWidth(WIDTH - 140)   -- leaves room for the hand-in-later and abandon markers and the arrows
 header:SetJustifyH("LEFT")
 header:SetWordWrap(false)
 headerBtn:SetHighlightTexture("Interface\\QuestFrame\\UI-QuestTitleHighlight", "ADD")
@@ -492,6 +562,16 @@ headerBtn:SetScript("OnEnter", function(self)
     GameTooltip:Show()
 end)
 headerBtn:SetScript("OnLeave", GameTooltip_Hide)
+-- Only the title text is the button (the rest of the header row drags the window), and dragging the text
+-- itself moves the window too.
+headerBtn:RegisterForDrag("LeftButton")
+headerBtn:SetScript("OnDragStart", function() f:GetScript("OnDragStart")(f) end)
+headerBtn:SetScript("OnDragStop", function() f:GetScript("OnDragStop")(f) end)
+local function SetHeader(text)
+    header:SetText(text)
+    local w = math.min(header:GetStringWidth() or 0, WIDTH - 140)
+    headerBtn:SetWidth(math.max(w, 20) + 8)
+end
 
 local close = CreateFrame("Button", nil, f, "UIPanelCloseButton")
 close:SetSize(22, 22)
@@ -548,7 +628,8 @@ local function Line(i)
     return lines[i]
 end
 
-local function TaskText(t, isCurrent)
+-- sameQuest: the line above is about the same quest, so its name isn't repeated
+local function TaskText(t, isCurrent, sameQuest)
     local q = t.name and (GOLD .. t.name .. R) or ""
     local s
     if t.kind == "level" and t.perKill and t.perKill > 0 and t.names and isCurrent and UnitLevel("player") < t.level then
@@ -563,7 +644,7 @@ local function TaskText(t, isCurrent)
         return GREEN .. "Right-click the " .. (t.name or "item") .. " in your bags to start its quest" .. R
     end
     if t.text and t.kind == "complete" and t.name then
-        s = q .. ": " .. t.text   -- which quest it's for
+        s = sameQuest and t.text or (q .. ": " .. t.text)   -- which quest it's for
     elseif t.text then
         s = t.text
     elseif t.kind == "accept" then
@@ -575,8 +656,15 @@ local function TaskText(t, isCurrent)
     elseif t.kind == "level" then
         s = "Level " .. t.level
     end
+    if t.leftover and t.q then   -- optional "finish what you started" line: how far along it is
+        local p = Progress(t.q)
+        if p then s = s .. "  (" .. p .. ")" end
+    end
     if t.kind == "complete" and t.q then
-        local p = Progress(t.q, t.text)
+        -- a line for one objective shows that objective's count; otherwise (no match) the quest's
+        local found, count = Objective(t.q, t.what)
+        local p
+        if found ~= nil then p = count else p = Progress(t.q, t.text) end
         if p then s = s .. "  " .. GOLD .. "(" .. p .. ")" .. R end
     end
     if t.kind ~= "level" and t.level and UnitLevel("player") < t.level then s = s .. RED .. " (needs level " .. t.level .. ")" .. R end
@@ -609,12 +697,173 @@ local function ShowMessage(text)
     f:Show()
 end
 
+---------------------------------------------------------------------------
+-- Quests you can abandon: in your log, but the quest plan has no use for them before your goal.
+-- Only with "Quests + mobs" and once the plan is worked out (mobs-only uses no quests at all, so
+-- every quest would show). Quests the planner kept for after the goal ("still in the log at the end
+-- of the plan") are not counted: they're useful, just not yet.
+---------------------------------------------------------------------------
+
+local drop = { set = {}, n = 0 }
+
+local function KeptForLater(q)
+    local function Used(es) return es and es.diag and es.diag.used and es.diag.used[q] end
+    return Used(quest.endState) or (away.best and Used(away.best.endState))
+end
+
+-- Finished quests the plan doesn't use are never "abandon": a finished quest always pays out. They're
+-- listed apart ("hand in when you pass by"), each with where it goes and why the plan isn't going there.
+local later = { set = {}, n = 0 }
+local whereCache = { key = nil, byQ = {} }   -- finished quests' hand-ins on this continent (per plan version)
+
+local function LaterInfo(q, title)
+    if whereCache.key ~= quest.key then
+        whereCache.key, whereCache.byQ = quest.key, {}
+        local cont = quest.endState and quest.endState.cont
+        for _, h in ipairs(cont and ns.ReadyHandIns and ns.ReadyHandIns(cont, UnitLevel("player")) or {}) do
+            whereCache.byQ[h.q] = h
+        end
+    end
+    local h = whereCache.byQ[q]
+    local skipped = quest.endState and quest.endState.diag and quest.endState.diag.skipped and quest.endState.diag.skipped[q]
+    local where = h and ("%s, %s"):format(h.npc or "?", MapName(h.map)) or nil
+    local why
+    if skipped and skipped:find("continent") then why = "its hand-in is on another continent"
+    elseif skipped then why = "the plan can't place it (" .. skipped .. ")"
+    else why = "not worth a special trip before your goal" end
+    return { title = title, where = where, why = why, xp = h and h.xp }
+end
+
+local function ComputeDrop(plan)
+    wipe(drop.set); drop.n = 0
+    wipe(later.set); later.n = 0
+    if not ns:Get("levelPlanAbandon") or not plan or plan.working or (Me().style or "quests") ~= "quests" or not quest.steps or quest.working then return end
+    if not (C_QuestLog and C_QuestLog.GetNumQuestLogEntries and C_QuestLog.GetInfo) then return end
+    for i = 1, C_QuestLog.GetNumQuestLogEntries() do
+        local info = C_QuestLog.GetInfo(i)
+        local q = info and not info.isHeader and info.questID
+        -- (a finished quest the plan doesn't hand in is always listed, even when it's "kept for later":
+        -- otherwise it would show nowhere and you'd wonder why the plan ignores it)
+        if q and q > 0 and not quest.planned[q] then
+            local title = info.title or ("quest " .. q)
+            if QuestReady(q) then
+                later.set[q] = LaterInfo(q, title)
+                later.n = later.n + 1
+            elseif not KeptForLater(q) then
+                drop.set[q] = title
+                drop.n = drop.n + 1
+            end
+        end
+    end
+end
+
+-- In the plan window: the game's "quest ready" mark with a count, left of the X; only there when needed.
+local laterBtn = CreateFrame("Button", nil, f)
+laterBtn:SetSize(16, 16)
+-- (placed in UpdateDrop: right-aligned, just left of the X when that's showing, else where the X would be)
+laterBtn:SetNormalTexture("Interface\\GossipFrame\\ActiveQuestIcon")
+laterBtn:SetHighlightTexture("Interface\\Buttons\\UI-Common-MouseHilight", "ADD")
+laterBtn.count = laterBtn:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+laterBtn.count:SetPoint("RIGHT", laterBtn, "LEFT", -1, 0)   -- count on the left, like the X's
+laterBtn:Hide()
+laterBtn:SetScript("OnEnter", function(self)
+    GameTooltip:SetOwner(self, "ANCHOR_TOP")
+    GameTooltip:SetText("Finished - hand in when you pass by", 1, 1, 1)
+    GameTooltip:AddLine("Keep these: they pay out whenever you hand them in. The plan just isn't going that way before your goal.", nil, nil, nil, true)
+    local list = {}
+    for _, v in pairs(later.set) do list[#list + 1] = v end
+    table.sort(list, function(a, b) return a.title < b.title end)
+    for _, v in ipairs(list) do
+        GameTooltip:AddLine(" ")
+        GameTooltip:AddLine(v.title .. (v.xp and ("  (+%d XP)"):format(math.floor(v.xp)) or ""), 1, 0.82, 0)
+        if v.where then GameTooltip:AddLine("  Hand in: " .. v.where, 0.9, 0.9, 0.9) end
+        GameTooltip:AddLine("  Why not now: " .. v.why, 0.7, 0.7, 0.7, true)
+    end
+    GameTooltip:Show()
+end)
+laterBtn:SetScript("OnLeave", GameTooltip_Hide)
+
+-- In the plan window: a small "X" with a count, left of the arrows; only there when there's something to drop.
+local dropBtn = CreateFrame("Button", nil, f)
+dropBtn:SetSize(16, 16)
+dropBtn:SetPoint("TOPRIGHT", -60, -4)
+dropBtn:SetNormalTexture("Interface\\Buttons\\UI-GroupLoot-Pass-Up")
+dropBtn:SetHighlightTexture("Interface\\Buttons\\UI-Common-MouseHilight", "ADD")
+dropBtn.count = dropBtn:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+dropBtn.count:SetPoint("RIGHT", dropBtn, "LEFT", -1, 0)
+dropBtn:Hide()
+dropBtn:SetScript("OnEnter", function(self)
+    GameTooltip:SetOwner(self, "ANCHOR_TOP")
+    GameTooltip:SetText("Quests you can abandon", 1, 1, 1)
+    GameTooltip:AddLine("Your plan doesn't use these before your goal:", nil, nil, nil, true)
+    local names = {}
+    for _, name in pairs(drop.set) do names[#names + 1] = name end
+    table.sort(names)
+    for _, name in ipairs(names) do GameTooltip:AddLine("  " .. name, 1, 0.82, 0) end
+    GameTooltip:AddLine("They're marked with an X in your quest log. Click to open it.", 0.7, 0.7, 0.7, true)
+    GameTooltip:Show()
+end)
+dropBtn:SetScript("OnLeave", GameTooltip_Hide)
+dropBtn:SetScript("OnClick", function()
+    if ToggleQuestLog then ToggleQuestLog() end
+end)
+
+-- In the game's quest log (Mainline QuestMapFrame): an X in the empty space left of the quest's name.
+-- Only reads Blizzard's title buttons and adds our own texture; never calls into their code.
+local function MarkQuestLog()
+    local pool = QuestScrollFrame and QuestScrollFrame.titleFramePool
+    if not pool then return end
+    for button in pool:EnumerateActive() do
+        local can = button.questID and drop.set[button.questID] ~= nil
+        if can and not button.p13Drop and button.Text then
+            local t = button:CreateTexture(nil, "OVERLAY")
+            t:SetTexture("Interface\\Buttons\\UI-GroupLoot-Pass-Up")
+            t:SetSize(14, 14)
+            t:SetPoint("TOPRIGHT", button.Text, "TOPLEFT", -3, 1)
+            button.p13Drop = t
+        end
+        if button.p13Drop then button.p13Drop:SetShown(can) end
+    end
+end
+if hooksecurefunc and QuestLogQuests_Update then hooksecurefunc("QuestLogQuests_Update", MarkQuestLog) end
+if EventRegistry and EventRegistry.RegisterCallback then
+    EventRegistry:RegisterCallback("QuestMapLogTitleButton.OnEnter", function(_, _, questID)
+        if questID and drop.set[questID] and GameTooltip:IsShown() then
+            GameTooltip:AddLine(" ")
+            GameTooltip:AddLine("P13 leveling plan: not needed before your goal - you can abandon it.", 1, 0.4, 0.4, true)
+            GameTooltip:Show()
+        elseif questID and later.set[questID] and GameTooltip:IsShown() then
+            GameTooltip:AddLine(" ")
+            GameTooltip:AddLine("P13 leveling plan: keep it and hand it in when you pass by - " .. later.set[questID].why .. ".", 1, 0.82, 0, true)
+            GameTooltip:Show()
+        end
+    end, dropBtn)
+end
+
+local function UpdateDrop(plan)
+    ComputeDrop(plan)
+    dropBtn.count:SetText(drop.n > 1 and drop.n or "")
+    dropBtn:SetShown(drop.n > 0)
+    laterBtn.count:SetText(later.n > 1 and later.n or "")
+    laterBtn:SetShown(later.n > 0)
+    laterBtn:ClearAllPoints()
+    if drop.n > 0 then
+        -- left of the X and its count
+        local gap = (dropBtn.count:GetText() or "") ~= "" and (dropBtn.count:GetStringWidth() + 4) or 3
+        laterBtn:SetPoint("RIGHT", dropBtn, "LEFT", -gap, 0)
+    else
+        laterBtn:SetPoint("TOPRIGHT", -60, -4)
+    end
+    MarkQuestLog()
+end
+
 Update = function(browsing)
-    if not P13TweaksDB or not ns:Get("levelPlan") then f:Hide(); return end
+    if not P13TweaksDB or not ns:Get("levelPlan") then f:Hide(); wipe(drop.set); drop.n = 0; wipe(later.set); later.n = 0; MarkQuestLog(); return end
     local plan = ActivePlan()
+    UpdateDrop(plan)
     if not plan then
         if Me().opened then
-            header:SetText("Leveling plan")
+            SetHeader("Leveling plan")
             ShowMessage("Click the title above to choose a goal.")
         else
             f:Hide()
@@ -660,6 +909,17 @@ Update = function(browsing)
                 again = true
             end
         end
+        -- a quest the plan counts on was finished sooner than planned (its objective lines are still in a later
+        -- step - kills along the way, its mobs near another step): work the plan out again so the hand-in
+        -- moves up and the leftover lines go. Once per quest.
+        for i = current + 1, #steps do
+            for _, t in ipairs(steps[i].tasks) do
+                if t.kind == "complete" and t.q and not quest.earlySeen[t.q] and QuestReady(t.q) then
+                    quest.earlySeen[t.q] = true
+                    again = true
+                end
+            end
+        end
         if again then
             quest.gen, quest.lastGen = quest.gen + 1, GetTime()
             C_Timer.After(0, Update)
@@ -670,7 +930,7 @@ Update = function(browsing)
     local shown = math.min(math.max(viewIndex or current, 1), math.max(#steps, 1))
     if viewIndex then viewIndex = shown end
 
-    header:SetText(plan.title)
+    SetHeader(plan.title)
     local goal = Goal()
 
     if #steps == 0 or (current > #steps and not viewIndex) then
@@ -695,18 +955,52 @@ Update = function(browsing)
     stepTitle:SetText(title)
 
     local y = -4 - 18 - 4 - stepTitle:GetStringHeight() - 6
+    -- Hand-ins planned for a later step whose quest is already finished, at someone right by this step's
+    -- people or places: shown here too, so you hand them in now (display only - the step itself is unchanged).
+    local list = step.tasks
+    if shown == current then
+        list = {}
+        for _, t in ipairs(step.tasks) do list[#list + 1] = t end
+        local here = {}
+        for _, t in ipairs(step.tasks) do
+            if t.map and t.at then
+                local c, wx, wy = WorldPos(t.map, t.at[1], t.at[2])
+                if c then here[#here + 1] = { c, wx, wy } end
+            end
+        end
+        local seenQ = {}
+        for i = current + 1, #steps do
+            for _, t in ipairs(steps[i].tasks) do
+                if t.kind == "turnin" and t.q and not seenQ[t.q] and t.map and t.at and QuestReady(t.q) then
+                    local c, wx, wy = WorldPos(t.map, t.at[1], t.at[2])
+                    for _, h in ipairs(here) do
+                        if c == h[1] and math.sqrt((wx - h[2]) ^ 2 + (wy - h[3]) ^ 2) < EARLY_NEAR then
+                            seenQ[t.q] = true
+                            list[#list + 1] = t
+                            break
+                        end
+                    end
+                end
+            end
+        end
+    end
+
     local target
     local n = 0
-    for _, t in ipairs(step.tasks) do
+    local prevTask
+    for _, t in ipairs(list) do
       do
         local done = TaskDone(t)
         local optional = IsOptional(t)
         n = n + 1
         local l = Line(n)
         l.task = t
-        l.text:SetText((done and (CHECK .. " " .. GREY) or "  - ") .. TaskText(t, shown == current) .. (done and R or ""))
+        local sameQuest = prevTask and prevTask.kind == "complete" and t.kind == "complete" and prevTask.q == t.q
+        prevTask = t
+        l.text:SetText((done and (CHECK .. " " .. GREY) or "  - ") .. TaskText(t, shown == current, sameQuest) .. (done and R or ""))
         -- drop-dependent lines look like any other: they're part of the plan, they just can't hold it up
-        if done then l.text:SetTextColor(0.6, 0.6, 0.6) else l.text:SetTextColor(1, 1, 1) end
+        -- ...except the optional "finish what you started" leftovers, which are grey: extra, not the plan
+        if done or t.leftover then l.text:SetTextColor(0.6, 0.6, 0.6) else l.text:SetTextColor(1, 1, 1) end
         local h = l.text:GetStringHeight() + 3
         l:SetSize(WIDTH - 20, h)
         l:ClearAllPoints()
@@ -737,6 +1031,8 @@ ns.LevelPlanDump = function()
                   questDiag = quest.endState and quest.endState.diag, questEnd = quest.endState and quest.endState.level,
                   homeSeconds = quest.steps and SecondsToGoal(quest.minutes, quest.endState, Goal()) or nil,
                   awaySeconds = away.best and away.best.seconds or nil,
+                  awayBackSeconds = away.best and away.best.back or nil,
+                  homeGoalMinutes = quest.endState and quest.endState.goalMinutes or nil,
                   awayTo = away.best and MapName(away.best.travel.arrive.map) or nil,
                   awayWorking = away.working or nil, docks = #Docks(), hearth = HearthPoint() and HearthPoint().name or nil }
     local function Steps(list, into)
@@ -867,6 +1163,16 @@ ns:RegisterOption({
     tooltip = "Lets the leveling plan use profession quests - ones that need a profession, or that you hand in to a "
         .. "profession trainer (e.g. \"Camping 101: Cooking\"). Off: they're left out. Also in the plan's title menu.",
     onChange = function() quest.key, away.key = nil, nil; Update() end,
+})
+
+ns:RegisterOption({
+    key = "levelPlanAbandon", type = "toggle", default = true,
+    label = "Leveling plan: mark quests you can abandon",
+    tooltip = "With \"Quests + mobs\": quests in your log that the plan doesn't use before your goal get an X - in "
+        .. "your quest log (with a note in their tooltip) and in the plan window's title row, where hovering lists them. "
+        .. "Finished quests are never marked for abandoning: the plan lists them apart (the yellow ? in its title row) "
+        .. "with where to hand each in and why it isn't going there yet.",
+    onChange = function() Update() end,
 })
 
 ns:RegisterCommand("plan", "show or hide the leveling plan window (click its title to choose a goal); /p13 plan recalc works it out again from here", function(rest)

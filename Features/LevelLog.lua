@@ -5,7 +5,7 @@
 -- wasn't running when that level was really reached, so its time is only when we first noticed it.
 local ADDON_NAME, ns = ...
 
--- (saved under levelLogData: "levelLog" is the on/off option's key, a boolean)
+-- Always on since 0.35.6 (no option). Saved under levelLogData: "levelLog" was the old on/off option's key.
 local function Log()
     if type(P13TweaksDB.levelLogData) ~= "table" then P13TweaksDB.levelLogData = {} end
     return P13TweaksDB.levelLogData
@@ -50,7 +50,7 @@ local function ForgetIfRecreated()
 end
 
 local function Record(level, firstSeen)
-    if not ns:Get("levelLog") or not level or level < 1 then return end
+    if not level or level < 1 then return end
     local c = Me()
     if c.levels[level] then return end   -- keep the first time a level was reached
     c.levels[level] = { t = time(), seen = firstSeen or nil }
@@ -94,8 +94,7 @@ local function Refresh()
 
     local y = 0
     if #keys == 0 then
-        Text(0, y, ns:Get("levelLog") and "No levels recorded yet - they're saved as you level up."
-            or "Recording is off (tick the box above).", nil, 0.75, 0.75, 0.75)
+        Text(0, y, "No levels recorded yet - they're saved as you level up.", nil, 0.75, 0.75, 0.75)
         y = y - ROW_H
     end
     for i, key in ipairs(keys) do
@@ -147,19 +146,8 @@ ns.customPages.levelLog = function(parent, top, width)
 end
 
 ---------------------------------------------------------------------------
--- Option, command, events
+-- Command, events (recording is always on - no option)
 ---------------------------------------------------------------------------
-
-ns:RegisterOption({
-    key = "levelLog", type = "toggle", default = true,
-    label = "Record when each level is reached",
-    tooltip = "Saves the date and time of every level-up for each of your characters, listed below. "
-        .. "Each time is shown as epoch seconds and as your computer's local time.",
-    onChange = function(on)
-        if on then Record(UnitLevel("player"), true) end
-        if page and page:IsVisible() then Refresh() end
-    end,
-})
 
 ns:RegisterCommand("levels", "open the Progression tab (when each level was reached)", function()
     local f = ns.optionsFrame
@@ -174,7 +162,7 @@ ev:RegisterEvent("PLAYER_LOGIN")
 ev:RegisterEvent("PLAYER_LEVEL_UP")
 ev:SetScript("OnEvent", function(_, event, newLevel)
     if event == "PLAYER_LOGIN" then
-        if ns:Get("levelLog") then ForgetIfRecreated() end
+        ForgetIfRecreated()
         Record(UnitLevel("player"), true)
     else
         Record(tonumber(newLevel) or UnitLevel("player"))

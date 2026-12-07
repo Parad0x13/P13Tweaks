@@ -2,7 +2,7 @@
 ## Title: P13Tweaks
 ## Notes: Personal quality-of-life tweaks. Type /p13 to open options.
 ## Author: bryan
-## Version: 0.35.5
+## Version: 0.35.20
 ## SavedVariables: P13TweaksDB
 ## OptionalDeps: QuestieDB, TradeSkillMaster
 
@@ -45,6 +45,7 @@ Features\CombatEnd.lua
 Features\SkillLog.lua
 Features\AmmoWarn.lua
 Features\TaggedMarks.lua
+Features\ShiftSkull.lua
 Features\QuestShare.lua
 Features\QuestWhere.lua
 Features\FollowClick.lua
