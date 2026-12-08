@@ -2,7 +2,7 @@
 -- Pick a dungeon (the Dungeon button on the world map, or /p13 -> Map -> Dungeon quests) and a "!" pin goes on the
 -- map wherever you pick up one of its quests. A dungeon quest is one QuestieDB files under that dungeon, or one whose
 -- creatures / item drops / objects to use are inside it (so e.g. Westfall's "The Defias Brotherhood" counts for the
--- Deadmines). Quests you've done or already have are left out, as are ones your race / class can't take. When a quest
+-- Deadmines). Quests you've done or already have are left out, as are ones your faction / race / class can't take. When a quest
 -- needs earlier quests first, the pin goes on the first one of that chain you can pick up. Greyed pins: you can't take
 -- it yet (hover for why, e.g. level). Hover a pin for the quests; click it for a waypoint.
 -- Shift-click the Dungeon button: the map goes to each pickup place in turn (Shift-right-click: back).
@@ -50,87 +50,6 @@ local DUNGEONS = {
 local byKey = {}
 for _, d in ipairs(DUNGEONS) do byKey[d.key] = d end
 
----------------------------------------------------------------------------
--- How many times this character has run each dungeon (option dungeonRunCounts; shown in the picker).
--- Counted from when this was added: the game keeps no history of past runs.
--- A run = entering a new copy of the dungeon. The copy is told apart by the zone number inside creature
--- GUIDs (Creature-0-server-map-ZONE-npc-spawn), read from nameplates / target / mouseover. If no GUID can be
--- read (secret), entering again within an hour of the last time counts as the same run.
----------------------------------------------------------------------------
-
--- instance (world map) id -> dungeon key; Forever's own dungeons are matched by name instead
-local KEY_OF_INSTANCE = {
-    [389] = "RFC", [43] = "WC", [36] = "DM", [33] = "SFK", [48] = "BFD", [34] = "STOCK", [90] = "GNOMER",
-    [47] = "RFK", [189] = "SM", [129] = "RFD", [70] = "ULDA", [209] = "ZF", [349] = "MARA", [109] = "ST",
-    [230] = "BRD", [229] = "BRS", [429] = "DIRE", [289] = "SCHOLO", [329] = "STRAT", [309] = "ZG",
-    [249] = "ONY", [409] = "MC", [469] = "BWL", [509] = "AQ20", [531] = "AQ40", [533] = "NAXX",
-}
-local function NormName(s) return (s or ""):lower():gsub("^the ", ""):gsub("[^%a]", "") end
-local keyOfName = {}
-for _, d in ipairs(DUNGEONS) do keyOfName[NormName(d.name)] = d.key end
-
-local function RunCharKey() return (UnitName("player") or "?") .. "-" .. (GetRealmName() or "?") end
-local function RunData()
-    P13TweaksDB.dungeonRuns = P13TweaksDB.dungeonRuns or {}
-    local all = P13TweaksDB.dungeonRuns
-    local k = RunCharKey()
-    all[k] = all[k] or { n = {}, last = {} }
-    return all[k]
-end
-local function RunCount(key)
-    return P13TweaksDB and P13TweaksDB.dungeonRuns and (RunData().n[key] or 0) or 0
-end
-
-local pendingRun   -- { key, at } while inside a dungeon whose copy isn't known yet
-local function CountRun(key, uid)
-    local r = RunData()
-    local last = r.last[key]
-    local same
-    if uid and last and last.uid then same = (uid == last.uid)
-    else same = last and (time() - (last.t or 0)) < 3600 end
-    if not same then r.n[key] = (r.n[key] or 0) + 1 end
-    r.last[key] = { uid = uid or (same and last and last.uid) or nil, t = time() }
-    pendingRun = nil
-end
-
-local function CurrentDungeonKey()
-    local inInst, kind = IsInInstance()
-    if not inInst or (kind ~= "party" and kind ~= "raid") then return end
-    local name, _, _, _, _, _, _, instID = GetInstanceInfo()
-    if issecretvalue and (issecretvalue(name) or issecretvalue(instID)) then return end
-    return KEY_OF_INSTANCE[instID] or keyOfName[NormName(name)]
-end
-
-local function TryGUID(unit)
-    if not pendingRun then return end
-    local ok, guid = pcall(UnitGUID, unit)
-    if not ok or not guid or (issecretvalue and issecretvalue(guid)) then return end
-    local kind, _, _, _, zone = strsplit("-", guid)
-    if (kind == "Creature" or kind == "Vehicle") and zone and zone ~= "0" then CountRun(pendingRun.key, zone) end
-end
-
-local runEvents = CreateFrame("Frame")
-runEvents:RegisterEvent("PLAYER_ENTERING_WORLD")
-runEvents:RegisterEvent("ZONE_CHANGED_NEW_AREA")
-runEvents:RegisterEvent("NAME_PLATE_UNIT_ADDED")
-runEvents:RegisterEvent("PLAYER_TARGET_CHANGED")
-runEvents:RegisterEvent("UPDATE_MOUSEOVER_UNIT")
-runEvents:SetScript("OnEvent", function(_, event, unit)
-    if not ns:Get("dungeonRunCounts") then pendingRun = nil; return end
-    if event == "NAME_PLATE_UNIT_ADDED" then TryGUID(unit)
-    elseif event == "PLAYER_TARGET_CHANGED" then TryGUID("target")
-    elseif event == "UPDATE_MOUSEOVER_UNIT" then TryGUID("mouseover")
-    else
-        local key = CurrentDungeonKey()
-        if pendingRun and pendingRun.key ~= key then CountRun(pendingRun.key, nil) end   -- left without a GUID read
-        if key and not pendingRun then
-            local at = GetTime()
-            pendingRun = { key = key, at = at }
-            -- no GUID readable within 90 s: decide by time instead
-            C_Timer.After(90, function() if pendingRun and pendingRun.at == at then CountRun(key, nil) end end)
-        end
-    end
-end)
 ns.DungeonList = DUNGEONS   -- (CharProgress leaves dungeon quests out of its per-zone counts)
 
 local function Lib()
@@ -247,7 +166,47 @@ end
 -- What to pin: for each dungeon quest you can still do, where to pick up it (or the first quest leading to it)
 ---------------------------------------------------------------------------
 
+-- Race bits (bit = race id - 1) by faction: Human 1, Dwarf 3, Night Elf 4, Gnome 7, Draenei 11 /
+-- Orc 2, Undead 5, Tauren 6, Troll 8, Goblin 9, Blood Elf 10.
+local ALLIANCE_RACES = 1 + 4 + 8 + 64 + 1024
+local HORDE_RACES = 2 + 16 + 32 + 128 + 256 + 512
+
+-- The other faction's quest: its race list holds only that faction's races, or every NPC giving it is
+-- friendly only to that faction (QuestieDB friendlyToFaction "A" / "H"; "AH" = both).
+local otherFactionCache = {}   -- qid -> true/false (a quest's faction never changes; the pins re-check every 3 s)
+local OtherFactionUncached
+local function OtherFaction(lib, qid)
+    local c = otherFactionCache[qid]
+    if c == nil then
+        c = OtherFactionUncached(lib, qid) and true or false
+        otherFactionCache[qid] = c
+    end
+    return c
+end
+OtherFactionUncached = function(lib, qid)
+    local faction = (UnitFactionGroup("player") or ""):sub(1, 1)
+    if faction ~= "A" and faction ~= "H" then return false end
+    local races = Get(lib.Quest, qid, "requiredRaces")
+    if type(races) == "number" and races > 0 then
+        local a = bit.band(races, ALLIANCE_RACES) ~= 0
+        local h = bit.band(races, HORDE_RACES) ~= 0
+        if a and not h and faction == "H" then return true end
+        if h and not a and faction == "A" then return true end
+    end
+    local sb = Get(lib.Quest, qid, "startedBy")
+    if type(sb) ~= "table" then return false end
+    local npcs = type(sb[1]) == "table" and sb[1] or {}
+    if #npcs == 0 then return false end
+    if (type(sb[2]) == "table" and #sb[2] > 0) or (type(sb[3]) == "table" and #sb[3] > 0) then return false end
+    for _, npc in ipairs(npcs) do
+        local friendly = Get(lib.Npc, npc, "friendlyToFaction")
+        if type(friendly) ~= "string" or friendly == "" or friendly:find(faction, 1, true) then return false end
+    end
+    return true   -- every giver is the other side's
+end
+
 local function PermanentlyBlocked(lib, qid)
+    if OtherFaction(lib, qid) then return true end
     local _, _, raceId = UnitRace("player")
     local _, _, classId = UnitClass("player")
     local races = Get(lib.Quest, qid, "requiredRaces")
@@ -686,6 +645,54 @@ local function CycleStops(step)
         s.zone, s.point.x, s.point.y, what, s.take and "" or " |cff999999- can't take yet|r"))
 end
 
+-- Zone (area id) each dungeon's entrance is in. Forever's own dungeons aren't listed (entrances unknown).
+local ENTRANCE_AREA = {
+    RFC = 1637, WC = 17, DM = 40, SFK = 130, BFD = 331, STOCK = 1519, GNOMER = 1, RFK = 17, SM = 85, RFD = 17,
+    ULDA = 3, ZF = 440, MARA = 405, ST = 8, BRD = 46, BRS = 46, DIRE = 357, SCHOLO = 28, STRAT = 139,
+    ZG = 33, ONY = 15, MC = 46, BWL = 46, AQ20 = 1377, AQ40 = 1377, NAXX = 139,
+}
+
+-- instance id (GetInstanceInfo 8th value) -> dungeon key
+local KEY_OF_INSTANCE = {
+    [389] = "RFC", [43] = "WC", [36] = "DM", [33] = "SFK", [48] = "BFD", [34] = "STOCK", [90] = "GNOMER",
+    [47] = "RFK", [189] = "SM", [129] = "RFD", [70] = "ULDA", [209] = "ZF", [349] = "MARA", [109] = "ST",
+    [230] = "BRD", [229] = "BRS", [429] = "DIRE", [289] = "SCHOLO", [329] = "STRAT", [309] = "ZG",
+    [249] = "ONY", [409] = "MC", [469] = "BWL", [509] = "AQ20", [531] = "AQ40", [533] = "NAXX",
+}
+
+-- For MapMemory.lua: the map of the zone a dungeon's entrance is in, from its instance id (the game has no
+-- map for inside e.g. Shadowfang Keep, and the world map opened on Azeroth). nil if unknown.
+function ns.DungeonEntranceMap(instID)
+    local key = KEY_OF_INSTANCE[instID]
+    local area = key and ENTRANCE_AREA[key]
+    local areaMap = area and ns.LoadAreaMap and ns.LoadAreaMap() or {}
+    local uiMap = area and areaMap[area]
+    if uiMap and uiMap ~= 0 and C_Map.GetMapInfo(uiMap) then return uiMap end
+end
+
+-- A map the world map can draw (SetMapID on a map with no art errors inside Blizzard's map code).
+local function Drawable(uiMap)
+    if not uiMap or uiMap == 0 or not C_Map.GetMapInfo(uiMap) then return false end
+    local ok, layers = pcall(C_Map.GetMapArtLayers, uiMap)
+    return ok and type(layers) == "table" and #layers > 0
+end
+
+-- Show the dungeon on the world map: the zone its entrance is in, else the dungeon's own map.
+-- Area ids -> map ids via QuestieDB ZoneDB.
+local function ShowDungeonOnMap(d)
+    local areaMap = ns.LoadAreaMap and ns.LoadAreaMap() or {}
+    local uiMap = ENTRANCE_AREA[d.key] and areaMap[ENTRANCE_AREA[d.key]]
+    if not Drawable(uiMap) then
+        uiMap = nil
+        for _, area in ipairs(d.areas) do
+            if Drawable(areaMap[area]) then uiMap = areaMap[area]; break end
+        end
+    end
+    if not uiMap then ns:Print("Don't know where " .. d.name .. " is on the map.") return end
+    if WorldMapFrame:IsShown() then WorldMapFrame:SetMapID(uiMap)
+    elseif OpenWorldMap then OpenWorldMap(uiMap) end
+end
+
 local function Choose(key)
     ns:Set("dungeonQuestsWhich", key)
     cyclePos, cycleKey = 0, nil
@@ -724,9 +731,11 @@ local function BuildPicker()
         b.text = b:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
         b.text:SetPoint("LEFT")
         b.text:SetText(text)
-        b.baseText = text
         b:SetHighlightTexture("Interface\\QuestFrame\\UI-QuestTitleHighlight", "ADD")
-        b:SetScript("OnClick", function() Choose(key) end)
+        b:SetScript("OnClick", function()
+            Choose(key)
+            if key and byKey[key] and not InCombatLockdown() then ShowDungeonOnMap(byKey[key]) end
+        end)
         b.key = key
         if key then
             -- how many of its quests you can still pick up
@@ -742,10 +751,6 @@ local function BuildPicker()
                 if c.total > c.now then GameTooltip:AddLine((c.total - c.now) .. " you can't take yet (level or an earlier quest)", 0.7, 0.7, 0.7) end
                 if c.log > 0 then GameTooltip:AddLine(c.log .. " in your log", 1, 0.82, 0) end
                 if c.done > 0 then GameTooltip:AddLine(c.done .. " done", 0.6, 0.6, 0.6) end
-                if ns:Get("dungeonRunCounts") then
-                    local n = RunCount(key)
-                    GameTooltip:AddLine(("Run %d time%s on this character"):format(n, n == 1 and "" or "s"), 0.5, 0.75, 1)
-                end
                 GameTooltip:Show()
             end)
             b:SetScript("OnLeave", function() GameTooltip:Hide() end)
@@ -764,10 +769,6 @@ local function BuildPicker()
     picker:SetSize(COLW * 2 + 10, 40 + math.max(left, right) * ROW)
     local function FillCounts(self)
         for _, r in ipairs(self.rows) do
-            if r.key and r.baseText then
-                local n = ns:Get("dungeonRunCounts") and RunCount(r.key) or 0
-                r.text:SetText(n > 0 and (r.baseText .. ("  |cff80c0ff%dx|r"):format(n)) or r.baseText)
-            end
             if r.count then
                 local _, c = Entries(byKey[r.key])
                 r.counts = c
@@ -822,7 +823,7 @@ ns:RegisterOption({
     buttonText = "Pick...",
     buttonWidth = 70,
     onClick = function() if not On() then ns:Set("dungeonQuests", true); if ns.RefreshOptions then pcall(ns.RefreshOptions, ns) end end; TogglePicker(nil) end,
-    tooltip = "Pick a dungeon (Pick... here, or the Dungeon button on the world map) and a ! goes on the map at every place you pick up one of its quests (the list shows how many each dungeon has left for you) - including quests elsewhere that send you into it. If a quest needs earlier quests first, the pin is on the first one you can take. Done quests, ones in your log and ones your race or class can't take are left out; greyed pins you can't take yet (hover for why). Click a pin for a waypoint. Shift-click the Dungeon button on the map to jump to each pickup place in turn (Shift-right-click goes back).\n\nNeeds QuestieDB.",
+    tooltip = "Pick a dungeon (Pick... here, or the Dungeon button on the world map) and a ! goes on the map at every place you pick up one of its quests (the list shows how many each dungeon has left for you) - including quests elsewhere that send you into it. If a quest needs earlier quests first, the pin is on the first one you can take. Done quests, ones in your log and ones your faction, race or class can't take are left out; greyed pins you can't take yet (hover for why). Click a pin for a waypoint. Shift-click the Dungeon button on the map to jump to each pickup place in turn (Shift-right-click goes back).\n\nNeeds QuestieDB.",
     default = true,
     onChange = function(v)
         if not v and picker then picker:Hide() end
@@ -830,15 +831,6 @@ ns:RegisterOption({
         lastSig = nil
         Redraw(true)
     end,
-})
-
-ns:RegisterOption({
-    key = "dungeonRunCounts",
-    type = "toggle",
-    label = "Count my dungeon runs",
-    tooltip = "Counts how many times this character has run each dungeon and raid, and shows it in the Dungeon picker on the world map (e.g. \"The Deadmines  3x\"). Leaving and coming back to the same copy of a dungeon isn't counted again. Counting starts now: the game keeps no record of runs before this.",
-    default = true,
-    onChange = function() if picker and picker:IsShown() then picker:Hide(); picker:Show() end end,
 })
 
 ns:RegisterCommand("dungeon", "pick a dungeon to pin its quests on the map", function() TogglePicker(nil) end)

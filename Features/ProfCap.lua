@@ -189,6 +189,8 @@ local function BuildTrainers()
         if HasFlag(NF.REPAIR) then keys[#keys + 1] = "REPAIR" end
         -- hunter pet trainers (titled "Pet Trainer"; not battle-pet trainers), for Character > Class
         if lg:find("pet trainer", 1, true) and not lg:find("battle pet", 1, true) then keys[#keys + 1] = "PET" end
+        -- stable masters (where a hunter stores pets), for Character > Class
+        if HasFlag(NF.STABLEMASTER) or lg:find("stable master", 1, true) then keys[#keys + 1] = "STABLE" end
         -- somewhere to sell: any vendor, except mount sellers (breeders, riding/mount merchants),
         -- who the "Mark closest Vendor (to sell)" item shouldn't send you to
         if HasFlag(NF.VENDOR) and not IsMountSeller(lg) then keys[#keys + 1] = "VENDOR" end

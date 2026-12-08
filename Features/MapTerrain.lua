@@ -498,6 +498,13 @@ local function CaveLayout()
     Minimap:SetSize(base, base)
     Minimap:ClearAllPoints()
     Minimap:SetPoint("CENTER", caveBack, "CENTER")
+    -- The minimap picture can stay where/how big it was when the pane was still sizing up (seen in Shadowfang
+    -- Keep: a small circle bottom-left, arrow in the middle). Nudge its size a moment later so it redraws.
+    C_Timer.After(0.1, function()
+        if not cave.active then return end
+        Minimap:SetSize(base - 1, base - 1)
+        C_Timer.After(0, function() if cave.active then Minimap:SetSize(base, base) end end)
+    end)
 end
 
 -- Wheel: through the minimap's own zoom steps.
@@ -506,8 +513,16 @@ local function CaveWheel(_, delta)
     Minimap:SetZoom(math.max(0, math.min(levels - 1, Minimap:GetZoom() + delta)))
 end
 
--- Indoors, on your own zone's map, and the game has no separate map for where you are.
+-- In a dungeon the game has no map for at all (Shadowfang Keep: no best map; MapMemory shows the entrance
+-- zone instead): the minimap's picture is the only map of the inside.
+local function NoMapDungeon()
+    return IsInInstance() and not C_Map.GetBestMapForUnit("player")
+end
+
+-- Indoors, on your own zone's map, and the game has no separate map for where you are; or in a dungeon
+-- with no map (whatever map is shown).
 local function CavePossible()
+    if ns:Get("mapCaveView") and NoMapDungeon() then return true end
     if not (ns:Get("mapCaveView") and IsIndoors and IsIndoors()) then return false end
     local best = C_Map.GetBestMapForUnit("player")
     local info = best and C_Map.GetMapInfo(best)
@@ -598,9 +613,15 @@ end
 
 local function CaveCheck()
     local possible = WorldMapFrame:IsShown() and CavePossible()
-    if not (IsIndoors and IsIndoors()) then cave.userOn = false end   -- outside again: back to the normal map
+    local noMap = NoMapDungeon()
+    if not (IsIndoors and IsIndoors()) and not noMap then cave.userOn = false end   -- outside again: back to the normal map
+    if not noMap then cave.autoOn = false
+    elseif possible and not cave.autoOn and GetTime() - (cave.openedAt or 0) > 0.6 then
+        cave.userOn, cave.autoOn = true, true   -- no-map dungeon: on by itself (once per visit), once the map has settled
+    end
     local want = possible and cave.userOn
-    if want and not cave.active then CaveStart() elseif not want and cave.active then CaveStop() end
+    local settled = GetTime() - (cave.openedAt or 0) > 0.6   -- (the map pane is still sizing up just after opening)
+    if want and not cave.active then if settled then CaveStart() end elseif not want and cave.active then CaveStop() end
     if caveButton then
         local show = possible and true or false
         if caveButton:IsShown() ~= show then caveButton:SetShown(show) end
@@ -612,7 +633,7 @@ ns:RegisterOption({
     key = "mapCaveView",
     type = "toggle",
     label = "Cave view: show the minimap's cave picture on the world map",
-    tooltip = "In caves (and buildings) the world map only shows the outdoor zone, but the minimap draws the inside. With this on, a Cave view button appears at the bottom-left of the map while you're indoors; click it to show the minimap there instead - big and zoomed out; mouse wheel zooms it. It shows what the minimap draws around you (no panning: the minimap is always centred on you). The map still opens as the normal map; the button (Cave view / Normal map) toggles, and your choice holds until you go outside. Your minimap goes back to its corner when you close the map.",
+    tooltip = "In caves (and buildings) the world map only shows the outdoor zone, but the minimap draws the inside. With this on, a Cave view button appears at the bottom-left of the map while you're indoors; click it to show the minimap there instead - big and zoomed out; mouse wheel zooms it. It shows what the minimap draws around you (no panning: the minimap is always centred on you). The map still opens as the normal map; the button (Cave view / Normal map) toggles, and your choice holds until you go outside. In a dungeon the game has no map for (e.g. Shadowfang Keep), Cave view comes on by itself. Your minimap goes back to its corner when you close the map.",
     default = true,
     onChange = function(v) if not v then CaveStop() end end,
 })
@@ -757,7 +778,15 @@ loader:SetScript("OnEvent", function()
     caveArrow:SetScript("OnUpdate", function()
         local facing = GetPlayerFacing and GetPlayerFacing()
         local rotating = GetCVarBool and GetCVarBool("rotateMinimap")
-        if rotating or not facing or (issecretvalue and issecretvalue(facing)) then
+        local hidden = not facing or (issecretvalue and issecretvalue(facing))
+        -- Inside dungeons the game hides which way you face: a dot then, not an arrow pointing the wrong way.
+        local tex = (hidden and not rotating) and "Interface\\AddOns\\P13Tweaks\\Media\\Dot.tga"
+            or "Interface\\AddOns\\P13Tweaks\\Media\\Arrow.tga"
+        if at.p13Tex ~= tex then
+            at:SetTexture(tex); at.p13Tex = tex
+            caveArrow:SetSize(hidden and not rotating and 16 or 28, hidden and not rotating and 16 or 28)
+        end
+        if rotating or hidden then
             at:SetRotation(0)
         else
             at:SetRotation(facing)   -- 0 = north (up), turning left = anticlockwise
@@ -809,5 +838,5 @@ loader:SetScript("OnEvent", function()
         sinceCave = sinceCave + elapsed
         if sinceCave >= 0.25 then sinceCave = 0; CaveCheck() end
     end)
-    poll:SetScript("OnShow", function() sinceCave = 1; Refresh(true) end)
+    poll:SetScript("OnShow", function() sinceCave = 1; cave.openedAt = GetTime(); Refresh(true) end)
 end)

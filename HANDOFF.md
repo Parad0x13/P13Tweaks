@@ -1,4 +1,52 @@
-# P13Tweaks – Handoff (2026-12-07, v0.35.21)
+# P13Tweaks – Handoff (2026-12-08, v0.35.36)
+
+## v0.35.36 (2026-12-08) - Cave view arrow in dungeons
+- User (Desktop\ann.png): 0.35.33 fixed the Cave view size/position in SFK, but P13's yellow arrow didn't point where they faced. Presumed cause: GetPlayerFacing is nil/secret inside instances, so the arrow sat at rotation 0. Now a 16 px dot (Media\Dot.tga) instead when facing is hidden (arrow kept when the minimap rotates). User said not to worry beyond an easy fix. NOT tested in game.
+
+## v0.35.35 (2026-12-08) - FPS drop opening the map (suspected)
+- User: "fps issues when bringing up the map". Suspect: 0.35.23's `OtherFaction` (startedBy + Npc friendlyToFaction lookups per quest) runs inside `Entries`, which Redraw re-runs every 3 s and on map open (poll OnShow wipes cacheOf), and the picker runs for every dungeon. Now cached per quest id (`otherFactionCache`). Unconfirmed that this was the cause; if it persists, measure (debugprofilestop into SavedVariables) rather than guess. Other today's per-tick work (CaveCheck 0.25 s, MapMemory Restore on open) is cheap C_Map calls.
+
+## v0.35.34 (2026-12-08) - blocked-action log no longer flooded by map pin noise
+- User got "the game blocked PerformEmote() (ADDON_ACTION_BLOCKED)" x2 in SFK (P13 has no emote code: we're being blamed via taint). By the next /reload `blockedLog` held only 10 harmless `SetPassThroughButtons` entries (Blizzard_MapCanvas, combat) and the PerformEmote ones were gone. Core.lua now skips those known pin-noise entries in both `blockedLog` and `blockedAny`. **Open**: PerformEmote cause unknown until it happens again and is read from `blockedLog` (stack).
+
+## v0.35.33 (2026-12-08) - Cave view drawn small and off-centre when it turns on by itself
+- User screenshot (Desktop\bad.png, SFK, Myrrah-Novus): auto Cave view on, black pane, minimap picture a small circle at the bottom-left while P13's arrow and party dots sat in the middle. Cause (best guess): started while the map pane was still sizing up; the minimap picture kept that early size/place. Now Cave view only starts once the map has been open > 0.6 s (`cave.openedAt`, set in the poll frame's OnShow), and `CaveLayout` nudges the minimap size (base-1, then base) 0.1 s later so it redraws. SFK note: the game's best map is a real SFK map inside the keep (fff.png: "The Courtyard" floor) but nil in some open-air parts (bad.png), where 0.35.31 shows Silverpine + Cave view. NOT tested in game.
+
+## v0.35.32 (2026-12-08) - Cave view in dungeons with no map
+- User: "Can't it be the minimap stuff too like it is for the regular overworld?" MapTerrain.lua `NoMapDungeon()` (in an instance and GetBestMapForUnit nil, e.g. SFK): `CavePossible` is true there whatever map is shown, and `CaveCheck` turns Cave view on by itself once per visit (`cave.autoOn`); the button still toggles back to the entrance-zone map (0.35.31). Option `mapCaveView` tooltip says so. NOT tested in game.
+
+## v0.35.31 (2026-12-08) - SFK black map: real cause and fix
+- 0.35.30's log: inside SFK (instance id 33) `C_Map.GetBestMapForUnit("player")` is **nil**. The map opened on Azeroth (947), then MapMemory's "same zone as when closed" test matched nil == nil (`s.playerMap` was nil) and switched to the saved map (Kalimdor 1414) at the saved zoom: open sea, drawn black (mapTerrainBlackSea). Map 310 was not involved this time.
+- Fix: `FixBlankMap` first: in an instance with no best map, `ns.DungeonEntranceMap(instID)` (MapDungeonQuests.lua: `KEY_OF_INSTANCE` classic instance ids -> `ENTRANCE_AREA` -> ZoneDB uiMap) else `mapLastPlayerMap`; SetMapID to it at the game's zoom, saved view untouched. `Save` skips while in such a dungeon. The playerMap comparison now needs a non-nil playerMap. Diagnostic removed (`mapDungeonDebug` is cleared on map open). Forever's own dungeons have no entrance entry: they fall back to `mapLastPlayerMap`. NOT tested in game.
+
+## v0.35.30 (2026-12-08) - SFK map still all black: diagnostics
+- After 0.35.29 + /reload the SFK map was still all black and nothing was logged (no `mapFallbackLog`, no `mapLastPlayerMap`): the shown map passes `Drawable` (has MapInfo + art layers) yet draws black. TEMPORARY `DebugDungeonMap` in MapMemory.lua `Restore` writes `P13TweaksDB.mapDungeonDebug` (last 5 map opens inside an instance: cur/best map, instance name/id, per map: name, type, parent, artID, group floors, art layers with sizes and texture counts / first file id). Remove once SFK is understood.
+
+## v0.35.29 (2026-12-08) - blank world map inside Shadowfang Keep
+- User: "Shadowfang keep map is messed up" / "It doesn't show when I'm in the dungeon". Inside SFK the game's best map is 310 (Mainline SFK), which has no art on Forever: Blizzard's SetMapID errors and the map is blank. MapMemory.lua `FixBlankMap` (first thing in `Restore`, runs on map open regardless of `mapRemember`, not in combat): if the shown map isn't `Drawable`, `DrawableNear` tries map-group floors, child maps, then parents; else `P13TweaksDB.mapLastPlayerMap` (last drawable map you stood on, updated on zone events). Diagnostics: `P13TweaksDB.mapFallbackLog` = { at, map, tried = {"id+"/"id-"}, found, lastOutdoor }. Not a dungeon map, just a usable one: SFK will likely show Silverpine. NOT tested in game.
+
+## v0.35.28 (2026-12-08) - hunter Class rows reordered
+- User: "Put pet trainer below ammo". Character > Class hunter rows are now Trainer, Ammo, Pet trainer, Pet (with Stable). NOT tested in game; /reload is enough.
+
+## v0.35.27 (2026-12-08) - "Stable" mark on the hunter Pet row
+- User: "In class next to pet for hunters have a mark for the place you can store your pet". Character > Class, Pet row (pet out, or "No pet out." from level 10) now has a "Stable" button: `ns.GuideToNpc("STABLE", "Stable master")`. ProfCap.lua `BuildTrainers` gives NPCs key "STABLE" by QuestieDB npcFlags `STABLEMASTER` or title "stable master" (own faction only, as for the other kinds). NOT tested in game; /reload is enough.
+
+## v0.35.26 (2026-12-08) - map memory never reopens a broken map
+- After 0.35.24's bad SetMapID, MapMemory saved that map (mapState.mapID = 310 in WTF) and re-opened it on every map open: same Blizzard `'layers' nil` error from MapMemory.lua:71, plus Questie `QuestieMap.lua:260 'mapInfo' nil` x43 (Questie can't scale pins on a map with no MapInfo). `Drawable(uiMap)` (GetMapInfo non-nil + GetMapArtLayers non-empty) now gates Save and both SetMapID calls in Restore; same check in MapDungeonQuests. NOT tested in game.
+
+## v0.35.25 (2026-12-08) - run counts removed; picker map jump fixed
+- User: "Get rid of the run count then if it cannot be pulled from game data". Everything from 0.35.21/0.35.22 is gone: option `dungeonRunCounts` (also from Options.lua LAYOUT), the GUID/instance tracker, picker "3x" text and tooltip line, button text/tooltip/auto-width. Nothing was ever saved (`dungeonRuns` never written). Don't bring it back unless a real game source for past runs turns up.
+- 0.35.24's picker click crashed in Blizzard's map code (`MapCanvas_ScrollContainerMixin.lua:487 'layers' nil` from `SetMapID`): the dungeon's ZoneDB map had no art. Now `ENTRANCE_AREA` (dungeon key -> classic AreaTable zone id of its entrance, e.g. DM 40 Westfall, BRD/BRS/MC/BWL 46 Burning Steppes) is tried first, then the dungeon's own areas; a map is only used if `C_Map.GetMapArtLayers` returns layers (`Drawable`). Forever's own dungeons (HOT, ROL, EXCAV, DALA) have no entrance entry. NOT tested in game.
+
+## v0.35.24 (2026-12-08) - picking a dungeon shows it on the map
+- User: "Clicking on the dungeon in the dungeon picker should navigate the map to that dungeon". `ShowDungeonOnMap(d)`: uiMap of the first of `d.areas` found in `ns.LoadAreaMap()` (QuestieDB ZoneDB), then its parent if that's a Zone map (the zone with the entrance); `WorldMapFrame:SetMapID`, or `OpenWorldMap` if the map is closed (picker opened from /p13). Skipped in combat. Forever's own dungeons may have no ZoneDB map: prints "Don't know where X is". NOT tested in game.
+- Run counts showing 0: the WTF file (saved 2026-12-08 09:44) has no `dungeonRuns` table at all, so no run has been counted since 0.35.21; earlier runs can't be known (no history). Open: user may want to enter past counts by hand.
+
+## v0.35.23 (2026-12-08) - dungeon quests filtered by faction
+- User: dungeon quests you can pick up should depend on Horde / Alliance. `OtherFaction(lib, qid)` in `MapDungeonQuests.lua`, checked first in `PermanentlyBlocked` (so for the dungeon quest and its lead-up step): blocked if `requiredRaces` holds only the other faction's race bits (`ALLIANCE_RACES` / `HORDE_RACES`, classic + TBC races), or if every startedBy giver is an NPC whose `friendlyToFaction` lacks your faction (quests also started by objects/items are kept). Such quests count as "not for you". Before, only your exact race bit was tested, and quests with no race mask but other-faction givers were counted (and got no pin, since QuestGiverPoints already drops hostile NPCs). NOT tested in game; /reload is enough.
+
+## v0.35.22 (2026-12-08) - run count on the world map Dungeon button
+- User: "show how many times you've beaten that dungeon on the map button". `UpdateButton` in `MapDungeonQuests.lua` appends the picked dungeon's run count in blue ("Deadmines 4 3x", only when > 0) and the button tooltip says "Run N times on this character". Button widens to fit its text (min 112). Refreshes when the map opens. Counts runs entered (new instance copy), not boss kills. NOT tested in game; /reload is enough.
 
 ## v0.35.21 (2026-12-07) - dungeon run counts per character
 - User: show how many times you've done each dungeon next to it on the map, per character. In `MapDungeonQuests.lua`: option `dungeonRunCounts` (Map > Dungeon quests, default on). Saved in `P13TweaksDB.dungeonRuns[Name-Realm] = { n = {key=count}, last = {key={uid,t}} }`. Shown as "Name  lvl  3x" (blue) in the Dungeon picker rows + a tooltip line.

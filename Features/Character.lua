@@ -1855,16 +1855,6 @@ local function RefreshClass(y)
     rows[#rows + 1] = { "Trainer", trainerText, spells = trainerSpells,
         button = { "Mark", { "Mark nearest class trainer", "Puts the map waypoint on the closest " .. (className or "class") .. " trainer." },
                    function() if ns.GuideToNpc then ns.GuideToNpc("CLASS", (className or "Class") .. " trainer") end end } }
-    if token == "HUNTER" then
-        rows[#rows + 1] = { "Pet trainer", "",
-            button = { "Mark", { "Mark nearest pet trainer", "Puts the map waypoint on the closest pet trainer." },
-                       function()
-                           if ns.GuideToNpc and not ns.GuideToNpc("PET", "Pet trainer") then
-                               ns:Print("No pet trainer found for your faction in QuestieDB.")
-                           end
-                       end } }
-    end
-
     -- the class's own supplies
     if token == "HUNTER" then
         local ammo = GetInventoryItemCount and GetInventoryItemID and GetInventoryItemID("player", 0)
@@ -1873,13 +1863,27 @@ local function RefreshClass(y)
             .. (ammo > 0 and ammo < 400 and "  |cffffd200- running low|r" or ""),
             button = { "Mark", { "Mark nearest ammo vendor", "Puts the map waypoint on the closest bowyer, gunsmith or ammo seller." },
                        function() if ns.GuideToAmmo then ns.GuideToAmmo() elseif ns.GuideToNpc then ns.GuideToNpc("AMMO", "Ammo vendor") end end } }
+        rows[#rows + 1] = { "Pet trainer", "",
+            button = { "Mark", { "Mark nearest pet trainer", "Puts the map waypoint on the closest pet trainer." },
+                       function()
+                           if ns.GuideToNpc and not ns.GuideToNpc("PET", "Pet trainer") then
+                               ns:Print("No pet trainer found for your faction in QuestieDB.")
+                           end
+                       end } }
+        local stableButton = { "Stable", { "Mark nearest stable master", "Puts the map waypoint on the closest stable master, where you can store pets." },
+                               function()
+                                   if ns.GuideToNpc and not ns.GuideToNpc("STABLE", "Stable master") then
+                                       ns:Print("No stable master found for your faction in QuestieDB.")
+                                   end
+                               end }
         if UnitExists("pet") then
             local happy = GetPetHappiness and GetPetHappiness()
             rows[#rows + 1] = { "Pet", ("%s, level %d"):format(UnitName("pet") or "?", UnitLevel("pet") or 0)
                 .. (happy and PET_HAPPY[happy] and (" - " .. PET_HAPPY[happy]) or "")
-                .. ((UnitLevel("pet") or 0) < lvl - 3 and "  |cffffd200(falling behind your level)|r" or "") }
+                .. ((UnitLevel("pet") or 0) < lvl - 3 and "  |cffffd200(falling behind your level)|r" or ""),
+                button = stableButton }
         elseif lvl >= 10 then
-            rows[#rows + 1] = { "Pet", "|cff9d9d9dNo pet out.|r" }
+            rows[#rows + 1] = { "Pet", "|cff9d9d9dNo pet out.|r", button = stableButton }
         end
     end
     for _, rg in ipairs(REAGENTS[token] or {}) do

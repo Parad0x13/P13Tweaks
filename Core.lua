@@ -126,7 +126,10 @@ do
     ev:SetScript("OnEvent", function(_, event, addon, func)
         -- Any addon: the game's red "Interface action failed because of an AddOn" doesn't say which one,
         -- so keep the last 20 of everyone's in P13TweaksDB.blockedAny (addon, function, when, stack).
-        if P13TweaksDB then
+        local f = tostring(func)
+        local pinNoise = (f:find("SetPassThroughButtons", 1, true) or f:find("SetPropagateMouseClicks", 1, true))
+            and debugstack and (debugstack(2) or ""):find("Blizzard_MapCanvas", 1, true)
+        if P13TweaksDB and not pinNoise then
             P13TweaksDB.blockedAny = P13TweaksDB.blockedAny or {}
             table.insert(P13TweaksDB.blockedAny, { when = date("%Y-%m-%d %H:%M:%S"), addon = tostring(addon),
                 event = event, func = tostring(func), combat = InCombatLockdown and InCombatLockdown() or nil,
@@ -136,18 +139,19 @@ do
         if addon ~= ADDON_NAME then return end
         local entry = { when = date("%Y-%m-%d %H:%M:%S"), event = event, func = tostring(func),
             version = ns.version, stack = debugstack and debugstack(2) or nil }
-        if P13TweaksDB then
-            P13TweaksDB.blockedLog = P13TweaksDB.blockedLog or {}
-            table.insert(P13TweaksDB.blockedLog, entry)
-            while #P13TweaksDB.blockedLog > 10 do table.remove(P13TweaksDB.blockedLog, 1) end
-        end
         -- Known and harmless: our map features set the world map's zone (WorldMapFrame:SetMapID), so in combat
         -- the game's own quest pins inherit the blame when they set which mouse buttons pass through them. The
         -- call is skipped, the map works; only right-click-through on those pins is lost until combat ends.
         -- SetPropagateMouseClicks is the same pin setup (which clicks fall through to the map), same cause.
+        -- Not logged either: they come in bursts and pushed real ones (PerformEmote) out of the log.
         if (entry.func:find("SetPassThroughButtons", 1, true) or entry.func:find("SetPropagateMouseClicks", 1, true))
             and entry.stack and entry.stack:find("Blizzard_MapCanvas", 1, true) then
             return
+        end
+        if P13TweaksDB then
+            P13TweaksDB.blockedLog = P13TweaksDB.blockedLog or {}
+            table.insert(P13TweaksDB.blockedLog, entry)
+            while #P13TweaksDB.blockedLog > 10 do table.remove(P13TweaksDB.blockedLog, 1) end
         end
         ns:Print("|cffff5555the game blocked|r " .. entry.func .. " (" .. event .. "). Saved for diagnosis - please mention it.")
     end)
