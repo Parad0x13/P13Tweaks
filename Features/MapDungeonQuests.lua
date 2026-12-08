@@ -49,6 +49,88 @@ local DUNGEONS = {
 }
 local byKey = {}
 for _, d in ipairs(DUNGEONS) do byKey[d.key] = d end
+
+---------------------------------------------------------------------------
+-- How many times this character has run each dungeon (option dungeonRunCounts; shown in the picker).
+-- Counted from when this was added: the game keeps no history of past runs.
+-- A run = entering a new copy of the dungeon. The copy is told apart by the zone number inside creature
+-- GUIDs (Creature-0-server-map-ZONE-npc-spawn), read from nameplates / target / mouseover. If no GUID can be
+-- read (secret), entering again within an hour of the last time counts as the same run.
+---------------------------------------------------------------------------
+
+-- instance (world map) id -> dungeon key; Forever's own dungeons are matched by name instead
+local KEY_OF_INSTANCE = {
+    [389] = "RFC", [43] = "WC", [36] = "DM", [33] = "SFK", [48] = "BFD", [34] = "STOCK", [90] = "GNOMER",
+    [47] = "RFK", [189] = "SM", [129] = "RFD", [70] = "ULDA", [209] = "ZF", [349] = "MARA", [109] = "ST",
+    [230] = "BRD", [229] = "BRS", [429] = "DIRE", [289] = "SCHOLO", [329] = "STRAT", [309] = "ZG",
+    [249] = "ONY", [409] = "MC", [469] = "BWL", [509] = "AQ20", [531] = "AQ40", [533] = "NAXX",
+}
+local function NormName(s) return (s or ""):lower():gsub("^the ", ""):gsub("[^%a]", "") end
+local keyOfName = {}
+for _, d in ipairs(DUNGEONS) do keyOfName[NormName(d.name)] = d.key end
+
+local function RunCharKey() return (UnitName("player") or "?") .. "-" .. (GetRealmName() or "?") end
+local function RunData()
+    P13TweaksDB.dungeonRuns = P13TweaksDB.dungeonRuns or {}
+    local all = P13TweaksDB.dungeonRuns
+    local k = RunCharKey()
+    all[k] = all[k] or { n = {}, last = {} }
+    return all[k]
+end
+local function RunCount(key)
+    return P13TweaksDB and P13TweaksDB.dungeonRuns and (RunData().n[key] or 0) or 0
+end
+
+local pendingRun   -- { key, at } while inside a dungeon whose copy isn't known yet
+local function CountRun(key, uid)
+    local r = RunData()
+    local last = r.last[key]
+    local same
+    if uid and last and last.uid then same = (uid == last.uid)
+    else same = last and (time() - (last.t or 0)) < 3600 end
+    if not same then r.n[key] = (r.n[key] or 0) + 1 end
+    r.last[key] = { uid = uid or (same and last and last.uid) or nil, t = time() }
+    pendingRun = nil
+end
+
+local function CurrentDungeonKey()
+    local inInst, kind = IsInInstance()
+    if not inInst or (kind ~= "party" and kind ~= "raid") then return end
+    local name, _, _, _, _, _, _, instID = GetInstanceInfo()
+    if issecretvalue and (issecretvalue(name) or issecretvalue(instID)) then return end
+    return KEY_OF_INSTANCE[instID] or keyOfName[NormName(name)]
+end
+
+local function TryGUID(unit)
+    if not pendingRun then return end
+    local ok, guid = pcall(UnitGUID, unit)
+    if not ok or not guid or (issecretvalue and issecretvalue(guid)) then return end
+    local kind, _, _, _, zone = strsplit("-", guid)
+    if (kind == "Creature" or kind == "Vehicle") and zone and zone ~= "0" then CountRun(pendingRun.key, zone) end
+end
+
+local runEvents = CreateFrame("Frame")
+runEvents:RegisterEvent("PLAYER_ENTERING_WORLD")
+runEvents:RegisterEvent("ZONE_CHANGED_NEW_AREA")
+runEvents:RegisterEvent("NAME_PLATE_UNIT_ADDED")
+runEvents:RegisterEvent("PLAYER_TARGET_CHANGED")
+runEvents:RegisterEvent("UPDATE_MOUSEOVER_UNIT")
+runEvents:SetScript("OnEvent", function(_, event, unit)
+    if not ns:Get("dungeonRunCounts") then pendingRun = nil; return end
+    if event == "NAME_PLATE_UNIT_ADDED" then TryGUID(unit)
+    elseif event == "PLAYER_TARGET_CHANGED" then TryGUID("target")
+    elseif event == "UPDATE_MOUSEOVER_UNIT" then TryGUID("mouseover")
+    else
+        local key = CurrentDungeonKey()
+        if pendingRun and pendingRun.key ~= key then CountRun(pendingRun.key, nil) end   -- left without a GUID read
+        if key and not pendingRun then
+            local at = GetTime()
+            pendingRun = { key = key, at = at }
+            -- no GUID readable within 90 s: decide by time instead
+            C_Timer.After(90, function() if pendingRun and pendingRun.at == at then CountRun(key, nil) end end)
+        end
+    end
+end)
 ns.DungeonList = DUNGEONS   -- (CharProgress leaves dungeon quests out of its per-zone counts)
 
 local function Lib()
@@ -642,6 +724,7 @@ local function BuildPicker()
         b.text = b:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
         b.text:SetPoint("LEFT")
         b.text:SetText(text)
+        b.baseText = text
         b:SetHighlightTexture("Interface\\QuestFrame\\UI-QuestTitleHighlight", "ADD")
         b:SetScript("OnClick", function() Choose(key) end)
         b.key = key
@@ -659,6 +742,10 @@ local function BuildPicker()
                 if c.total > c.now then GameTooltip:AddLine((c.total - c.now) .. " you can't take yet (level or an earlier quest)", 0.7, 0.7, 0.7) end
                 if c.log > 0 then GameTooltip:AddLine(c.log .. " in your log", 1, 0.82, 0) end
                 if c.done > 0 then GameTooltip:AddLine(c.done .. " done", 0.6, 0.6, 0.6) end
+                if ns:Get("dungeonRunCounts") then
+                    local n = RunCount(key)
+                    GameTooltip:AddLine(("Run %d time%s on this character"):format(n, n == 1 and "" or "s"), 0.5, 0.75, 1)
+                end
                 GameTooltip:Show()
             end)
             b:SetScript("OnLeave", function() GameTooltip:Hide() end)
@@ -677,6 +764,10 @@ local function BuildPicker()
     picker:SetSize(COLW * 2 + 10, 40 + math.max(left, right) * ROW)
     local function FillCounts(self)
         for _, r in ipairs(self.rows) do
+            if r.key and r.baseText then
+                local n = ns:Get("dungeonRunCounts") and RunCount(r.key) or 0
+                r.text:SetText(n > 0 and (r.baseText .. ("  |cff80c0ff%dx|r"):format(n)) or r.baseText)
+            end
             if r.count then
                 local _, c = Entries(byKey[r.key])
                 r.counts = c
@@ -739,6 +830,15 @@ ns:RegisterOption({
         lastSig = nil
         Redraw(true)
     end,
+})
+
+ns:RegisterOption({
+    key = "dungeonRunCounts",
+    type = "toggle",
+    label = "Count my dungeon runs",
+    tooltip = "Counts how many times this character has run each dungeon and raid, and shows it in the Dungeon picker on the world map (e.g. \"The Deadmines  3x\"). Leaving and coming back to the same copy of a dungeon isn't counted again. Counting starts now: the game keeps no record of runs before this.",
+    default = true,
+    onChange = function() if picker and picker:IsShown() then picker:Hide(); picker:Show() end end,
 })
 
 ns:RegisterCommand("dungeon", "pick a dungeon to pin its quests on the map", function() TogglePicker(nil) end)

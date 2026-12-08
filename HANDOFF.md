@@ -1,4 +1,8 @@
-# P13Tweaks – Handoff (2026-12-07, v0.35.20)
+# P13Tweaks – Handoff (2026-12-07, v0.35.21)
+
+## v0.35.21 (2026-12-07) - dungeon run counts per character
+- User: show how many times you've done each dungeon next to it on the map, per character. In `MapDungeonQuests.lua`: option `dungeonRunCounts` (Map > Dungeon quests, default on). Saved in `P13TweaksDB.dungeonRuns[Name-Realm] = { n = {key=count}, last = {key={uid,t}} }`. Shown as "Name  lvl  3x" (blue) in the Dungeon picker rows + a tooltip line.
+- Dungeon from `GetInstanceInfo` instance id (`KEY_OF_INSTANCE`, classic ids) else by name (Forever's own dungeons). New run = a new instance copy: zone UID (5th field) from creature GUIDs on nameplate/target/mouseover. If no GUID is readable (secret) in 90 s or you leave first: same run if last visit < 1 h ago. Untested in game; counts start from this version (no history).
 
 ## v0.35.6 - v0.35.20 (2026-12-07) - Leveling plan overhaul (Sarene-Ashe, Undead priest 9-11), shift-click skull, level log always on
 Test character this session: **Sarene-Ashe** (Horde Undead priest, Tirisfal/Silverpine/Undercity). Snapshots read with lupa from WTF (scratchpad snapls.py / snapdump.py; QuestieDB JSON via tools/questie_extract.py). Only the plan *output* was verified from snapshots; nothing else tested in game.

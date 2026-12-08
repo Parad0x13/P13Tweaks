@@ -24,7 +24,7 @@ local LAYOUT = {
         { "Look", { "mapSheetQuests", "mapSheetQuestsNative", "mapTerrain", "mapTerrainDungeons", "mapTerrainLabels", "mapTerrainBlackSea", "mapTerrainButton", "mapCaveView", "mapFrameDrag", "mapBorderHide", "mapFullWidth" } },
         { "Travel", { "mapRoute", "flightPoints", "flightPointsTaxi" } },
         { "Drawing", { "mapDraw", "mapDrawErase", "mapDrawKeep", "mapDrawMinimap", "mapDrawPicker", "mapDrawFade", "mapDrawDebug" } },
-        { "Dungeon quests", { "dungeonQuests" } },
+        { "Dungeon quests", { "dungeonQuests", "dungeonRunCounts" } },
     } },
     { name = "Combat", icon = "Interface\\Icons\\Ability_DualWield", sections = {
         { "Aggro range", { "aggroRange", "aggroBeep" } },
