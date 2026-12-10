@@ -44,8 +44,8 @@ local function VendorPrice(id)
     return nil
 end
 
-local function AHPrice(id)
-    local link = ns.DB.itemLinks[id]
+local function AHPrice(id, link)
+    link = link or (ns.DB and ns.DB.itemLinks and ns.DB.itemLinks[id])
     if TSM_API and TSM_API.GetCustomPriceValue and TSM_API.ToItemString then
         local ok, v = pcall(function()
             local s = TSM_API.ToItemString(link or ("item:" .. id))
@@ -60,6 +60,11 @@ local function AHPrice(id)
     end
     return nil
 end
+
+-- Raw prices for one item in copper (nil = not known): vendor sell price, and the auction price only
+-- (no vendor fallback). Used by the Farming Monitor (Monitor.lua).
+ns.VendorPrice = VendorPrice
+ns.AHPrice = AHPrice
 
 -- TradeSkillMaster's region sale average for an item (copper), or nil when TSM has none / isn't loaded.
 function ns.RegionSalePrice(id)

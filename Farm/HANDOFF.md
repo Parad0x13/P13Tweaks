@@ -56,6 +56,7 @@ suggest that again unless Bryan raises it.
 | Guide.lua | On-screen tracker "Farming": title (plus watch status and heatmap label), progress bars, Next task, Currently Selected, kill % |
 | Archive.lua | Save, restore, merge and delete archives; automatic archive before anything destructive (newest 5 kept) |
 | Core.lua | Recording, sweep ticker, `/p13 farm` commands, ignore and reset, CSV export, data setup/migration |
+| Monitor.lua | Farming Monitor window (option `farmMonitor`, /p13 monitor): items (CHAT_MSG_LOOT self strings) and coin (PLAYER_MONEY gains) while open, valued at vendor and AH (`ns.VendorPrice` / `ns.AHPrice` from Wealth.lua); "By mob" button switches the list to kills per kind of mob (farm kill records since the session start), click a mob to toggle its heatmap (`ns.ToggleHeat`, map of its newest kill); Restart button; closing ends the session; survives /reload (`P13TweaksDB.farmMonitorData`) |
 | UI.lua | The Farming tab. Pages: Zone (goal checklist, mob table, Items table with a search box (item or mob name), top 10 and "+ N more") / Wealth / Options (options incl. map overlay, then archives, then reset) |
 
 ## Forever client quirks (verified)
@@ -91,7 +92,8 @@ suggest that again unless Bryan raises it.
 
 - **Untested in game:** the Farming tab inside /p13 (0.34.0), and from the standalone days: Items table, region
   sale prices, quest items excluded, top 10 with expand, Items search box and its focus, world-map heatmap with
-  the overlay off.
+  the overlay off. Also the whole Farming Monitor (0.35.37-41, Monitor.lua: new file, needs a full game restart):
+  loot-chat patterns, coin from PLAYER_MONEY, By mob view, click-to-heatmap, heatmap cleared on close.
 - **Bags sometimes won't close (2026-12-06):** the farm code was checked and has no bag, keybinding, hook or
   stray-global code; Bryan thinks it's another addon. Bryan declined making the search box drop focus on an
   outside click; don't add it unless asked.

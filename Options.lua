@@ -55,6 +55,7 @@ local LAYOUT = {
     } },
     -- width: the farm screens (Farm/UI.lua) are laid out 620 wide, so the window widens on this tab
     { name = "Farming", icon = "Interface\\Icons\\INV_Misc_Coin_01", page = "farm", width = 620, sections = {
+        { "Monitor", { "farmMonitor" } },
         { "Map", { "farmShowMap", "farmShowGrid", "farmWealthHeat" } },
     } },
     { name = "Chat & keys", icon = "Interface\\Icons\\INV_Letter_15", sections = {
