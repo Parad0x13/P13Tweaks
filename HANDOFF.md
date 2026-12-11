@@ -833,6 +833,19 @@ Personal quality-of-life addon for **WoW Forever** (`P13Tweaks.toc`, interface 1
 | QuestMobArrow | draggable on-screen arrow (`Media/Arrow.tga`, rotated `atan2(dY,dX) - GetPlayerFacing()`, green ahead → red behind; fake 3D: texture box is 64×32 so `SetRotation` draws it foreshortened like a shape on the ground – ahead points up the screen, behind points down; ring + shadow under it, up to 30 % smaller when behind; direction word "ahead / ahead, left / to your right / behind you" in the label) to the nearest **spawn point** of a creature still needed: each unfinished quest-log objective text is matched by name against QuestieDB `Quest.Get(id,"objectives")` groups [1] creatures, [5] kill credit, [3] items → `Item.Get(id,"npcDrops")`. Spawns via `Npc.Get(id,"spawns")` + ProfCap's `ns.LoadAreaMap`, cached as world points. Re-scan on `QUEST_LOG_UPDATE` (1 s debounce), nearest every 0.5 s (keeps the old spot unless the new one is 15 % / 10 yd closer – stops flip-flopping), arrow redrawn every frame with its angle eased toward the real one (`EASE` 18/s) for smooth turning; "around here" within 15 yd; arrow hidden when facing is unavailable. Needs QuestieDB. Option `questMobArrow`; position `questMobArrowPos`. First version – user will iterate | `mobarrow` (list targets + nearest) |
 
 ## Sharing with another PC
+**v0.35.42: the friend now uses `install.bat`, NO Git** (replaces everything below for her; link.bat stays for the dev PC).
+She downloads the ZIP from GitHub once (Code > Download ZIP), extracts, double-clicks install.bat; re-running the same
+file is the update. The repo is public: it `curl`s `codeload.github.com/Parad0x13/P13Tweaks/zip/refs/heads/main` into
+`%TEMP%\P13Tweaks_install`, `tar -xf` (both built into Win10/11), and `robocopy /MIR` the extracted folder into
+`_forever_\Interface\AddOns\P13Tweaks` (a real copy; excludes `.git tools *.bat *.md .git*`; /MIR deletes stale files).
+GitHub unreachable -> installs the files next to install.bat instead (yellow banner). WoW found like link.bat (dragged
+folder first, then registry, then usual folders). An old Git-era junction at AddOns\P13Tweaks is removed with plain
+`rd` (only the link, never its target) and replaced by the copy. In a folder with `.git` (dev PC) it does nothing.
+Banner: green `color 2F` = latest installed, yellow `E0` = could not check, red `4F` = not installed + reason.
+Then: full restart when robocopy /L reports a "New File" (incl. first install, deleted files) or the .toc differs
+ignoring its `## Version:` line; `/reload` for changed files only; nothing if nothing changed. Wow.exe via tasklist.
+Tested against a fake WoW folder (passed as %1): fresh, re-run, older version, edited file, deleted file, old junction,
+offline with and without files, dev-folder guard.
 Git clone + junction only (no copy-based installer; it was removed in v0.3.6). Partner: install git, clone the repo
 (private: sign in / read-only token), double-click `link.bat` once. Updating = `git pull` + full WoW restart.
 **v0.31.11: `link.bat` is the only link script** (link.ps1, `Link P13Tweaks.bat` and `Update P13Tweaks.bat` removed;
