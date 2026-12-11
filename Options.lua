@@ -66,6 +66,7 @@ local LAYOUT = {
     -- Misc: things wanted but without a proper home yet
     { name = "Misc", icon = "Interface\\Icons\\INV_Misc_Gear_01", sections = {
         { "Reminders", { "charProgressNotify", "charProgressTooltip", "charProgressStatTags" } },
+        { "Teammates' gear", { "partyGear", "partyGearTooltip", "partyGearIcon", "partyGearChat" } },
     } },
 }
 local OTHER_ICON = "Interface\\Icons\\INV_Misc_QuestionMark"

@@ -1,5 +1,15 @@
 # P13Tweaks – Handoff (2026-12-08, v0.35.36)
 
+## v0.35.43 (2026-12-11) - Teammate upgrades (tooltip, bag icon, chat)
+- User: hovering an inventory item should say if it's better for a teammate; also a chat alert and a special icon.
+- New `Features/PartyGear.lua` (prefix `P13Gear`): each member sends W^ (their main-tree weights from CharProgress `TipWeights`, ITEM_MOD_ -> "~", _SHORT -> "!") then G^ (class, level, dual wield, 2H, own score per slot 1-18), R^ = ask resend, X = off. Receiver scores items with `ns.GearScoreWith(link, w, class)` vs the weakest fitting slot (same rule as BagUpgrades: > worst*1.03+0.5).
+- Wearability: classic class armor/weapon tables (mail/plate at 40 -> "once they're level 40"), "Classes:" tooltip line, greys excluded. Forever proficiency rules NOT verified.
+- Soulbound without "You may trade" line: no icon/chat, tooltip greyed "but it's soulbound".
+- Bag icon: green UI-Toast-FriendOnlineIcon bottom-left, drawn via new `ns.bagButtonHooks` / `ns.RefreshBagMarks` in BagQuestIcon.lua (game bags + Bagnon). Chat: once per item+teammate per session, max 5 lines.
+- CharProgress.lua: `Score` takes optional classToken; exports `ns.GearWeights`, `ns.GearScoreWith`, `ns.GearSlotNames`.
+- Options: /p13 > Misc > "Teammates' gear" (partyGear, partyGearTooltip, partyGearIcon, partyGearChat). Commands `/p13 gear`, `/p13 geardemo` (pretend teammate, own class, gear 60%, empty hands/feet/back).
+- NOT tested in game; no Lua syntax checker available (not even load-tested).
+
 ## OPEN (2026-12-10, v0.35.41, no code change) - pet bar SetShown blocked again
 - User screenshot (Desktop\wrong.png): "the game blocked PetActionButton10:SetShown() / PetActionBarButtonContainer10:SetShown() (ADDON_ACTION_BLOCKED)" - same as v0.31.91, so removing SlotReady's shared Cooldown-metatable hooks did NOT fix it (or wasn't the only cause).
 - SavedVariables on disk (written 15:29) predate the event: no stack yet. Core.lua handler does save it (blockedLog max 10, blockedAny max 20; 20 entries per burst).

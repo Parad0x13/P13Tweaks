@@ -500,7 +500,8 @@ local function TextBonuses(link)
 end
 
 -- Score of an item for weights w. With `parts` (a table), also fills { {stat name, amount, points}, ... }.
-local function Score(link, w, equipLoc, parts)
+-- classToken: whose class to score for (default yours; PartyGear.lua scores for teammates).
+local function Score(link, w, equipLoc, parts, classToken)
     local ok, stats = pcall(GetItemStats, link)
     if not ok or type(stats) ~= "table" then return nil end
     local all = {}
@@ -519,7 +520,7 @@ local function Score(link, w, equipLoc, parts)
         end
     end
     local s = 0
-    local _, token = UnitClass("player")
+    local token = classToken or select(2, UnitClass("player"))
     for k, v in pairs(all) do
         local pts = 0
         if k == "ITEM_MOD_DAMAGE_PER_SECOND_SHORT" then
@@ -653,7 +654,15 @@ function ns.GearScore(link)
     return Score(link, w, (select(9, GetItemInfo(link))))
 end
 ns.GearSlotsOf = SLOTS_OF
+ns.GearSlotNames = SLOT_NAMES
 ns.CanDualWield = DualWields
+-- For PartyGear.lua (teammate upgrades): your main tree's weights (sent to the group), and scoring
+-- an item with someone else's weights and class.
+function ns.GearWeights() return (TipWeights()) end
+function ns.GearScoreWith(link, w, classToken)
+    if not (w and link) then return nil end
+    return Score(link, w, (select(9, GetItemInfo(link))), nil, classToken)
+end
 
 ---------------------------------------------------------------------------
 -- Stat tags on item tooltips: "+3 Agility  ★ best for you", "+2 Strength  useless for you"

@@ -43,15 +43,25 @@ local function Mark(b)
     return t
 end
 
+-- Other features' marks on bag slots (PartyGear.lua: "a teammate wants this"): each is called with
+-- (button, bag, slot) whenever a slot is redrawn here; bag/slot are nil for an empty or hidden slot.
+ns.bagButtonHooks = ns.bagButtonHooks or {}
+local function RunHooks(b, bag, slot)
+    for _, fn in ipairs(ns.bagButtonHooks) do pcall(fn, b, bag, slot) end
+end
+
 local function UpdateButton(b)
     if not b or not b.IsShown then return end
     local show = false
-    if ns:Get("bagQuestIcon") and b:IsShown() then
-        local bag, slot = BagSlot(b)
-        if bag and slot and slot > 0 then show = IsQuestItem(bag, slot) end
+    local bag, slot
+    if b:IsShown() then
+        bag, slot = BagSlot(b)
+        if not (bag and slot and slot > 0) then bag, slot = nil, nil end
     end
+    if ns:Get("bagQuestIcon") and bag then show = IsQuestItem(bag, slot) end
     if show then Mark(b):Show()
     elseif marks[b] then marks[b]:Hide() end
+    RunHooks(b, bag, slot)
 end
 
 -- Is this frame a bag item button? (has an ID, and either GetBagID or a bag-window parent)
@@ -126,6 +136,8 @@ local function HookBagnon()
         bagnonQuest[b] = q
         if q and ns:Get("bagQuestIcon") then Mark(b):Show()
         elseif marks[b] then marks[b]:Hide() end
+        local bag, slot = BagSlot(b)
+        if b.hasItem and bag and slot and slot > 0 then RunHooks(b, bag, slot) else RunHooks(b) end
     end)
 end
 
@@ -133,8 +145,13 @@ local function RefreshBagnon()
     for b, q in pairs(bagnonQuest) do
         if q and ns:Get("bagQuestIcon") then Mark(b):Show()
         elseif marks[b] then marks[b]:Hide() end
+        local bag, slot = BagSlot(b)
+        if b.hasItem and bag and slot and slot > 0 then RunHooks(b, bag, slot) else RunHooks(b) end
     end
 end
+
+-- Redraw every bag slot's marks now (e.g. a teammate's gear changed, so other marks may change).
+function ns.RefreshBagMarks() UpdateAll(); RefreshBagnon() end
 
 local pending = false
 local function UpdateSoon()
