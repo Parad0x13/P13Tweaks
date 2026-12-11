@@ -1,5 +1,11 @@
 # P13Tweaks – Handoff (2026-12-08, v0.35.36)
 
+## OPEN (2026-12-10, v0.35.41, no code change) - pet bar SetShown blocked again
+- User screenshot (Desktop\wrong.png): "the game blocked PetActionButton10:SetShown() / PetActionBarButtonContainer10:SetShown() (ADDON_ACTION_BLOCKED)" - same as v0.31.91, so removing SlotReady's shared Cooldown-metatable hooks did NOT fix it (or wasn't the only cause).
+- SavedVariables on disk (written 15:29) predate the event: no stack yet. Core.lua handler does save it (blockedLog max 10, blockedAny max 20; 20 entries per burst).
+- Blizzard code read (casc_named.py -> scratch): PetActionBarMixin:Update -> UpdateButtonState (GetPetActionInfo, `_G[name]`/`_G[texture]` for token actions, Spell:ContinueWithCancelOnSpellLoad) -> UpdateCooldowns (CooldownFrame_Set; if GameTooltip:GetOwner()==button then button:OnEnter -> tooltip, so our TooltipDataProcessor/HookScript tooltip hooks in CharProgress.lua:888 and QuestShare.lua:2178 run inside) -> ActionBarMixin:UpdateShownButtons (ActionBar.lua ~201: numButtonsShowable, GetAttribute("statehidden"), GetShowGrid, HasAction) -> SetShown blocked. Suspects: tooltip post-calls writing to tooltip/button fields, or a leaked/overwritten global read there. Unconfirmed.
+- **Next**: user asked to `/console taintLog 1`, reproduce (pet ability in combat), `/reload`; then read `_forever_\Logs\taint.log` (names the tainting variable + our file/line) and blockedLog. Tell user to `/console taintLog 0` after the fix.
+
 ## v0.35.36 (2026-12-08) - Cave view arrow in dungeons
 - User (Desktop\ann.png): 0.35.33 fixed the Cave view size/position in SFK, but P13's yellow arrow didn't point where they faced. Presumed cause: GetPlayerFacing is nil/secret inside instances, so the arrow sat at rotation 0. Now a 16 px dot (Media\Dot.tga) instead when facing is hidden (arrow kept when the minimap rotates). User said not to worry beyond an easy fix. NOT tested in game.
 
