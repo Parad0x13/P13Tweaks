@@ -56,7 +56,7 @@ local MAP_TYPE_DUNGEON = Enum and Enum.UIMapType and Enum.UIMapType.Dungeon or 4
 -- Cities that lie UNDER the ground: the terrain tiles are a view from above, so on their own map they'd show
 -- only the surface (Undercity = the Ruins of Lordaeron). Their map is drawn from the minimap pictures of the
 -- city building instead (ns.TerrainCities, see DrawCity); without that data they keep the game's painted map.
-local UNDERGROUND_CITY = { [1458] = true }   -- Undercity
+local UNDERGROUND_CITY = { [1458] = true, [1455] = true }   -- Undercity, Ironforge (inside the mountain)
 local function Bounds(mapID)
     if boundsCache[mapID] ~= nil then return boundsCache[mapID] end
     local result = false
@@ -208,27 +208,39 @@ end
 -- its centre in world yards. A picture's columns run north and its rows run west to east, so it is drawn turned a
 -- quarter: the texture corners given are the frame's top-left, bottom-left, top-right, bottom-right. Lower floors
 -- have lower sublevels and are drawn first. Keyed by -file ID (never clashes with a terrain tile's key).
+-- A turned building (city.rot, Ironforge): each picture gets the map-aligned box around it, and texture coordinates
+-- that turn the picture inside that box; outside the picture the texture is clamped to transparent.
 local function DrawCity(seg, wanted, child, W, H)
     local b = seg.b
     local alpha = Alpha()
+    local rot = seg.city.rot or 0
+    local ce, se = math.cos(rot), math.sin(rot)
+    -- the picture's own directions on the map, in (east, south) yards: columns (+s) and rows upward (-t)
+    local axE, axS = se, -ce
+    local ayE, ayS = -ce, -se
     for _, p in ipairs(seg.city) do
-        local id, cx, cy, ew, nsy, sub = p[1], p[2], p[3], p[4], p[5], p[6]
+        local id, cx, cy, ly, lx, sub = p[1], p[2], p[3], p[4], p[5], p[6]   -- lx along columns, ly along rows
         local key = -id
         wanted[key] = true
         local t = tilesInUse[key]
         if not t then
             t = AcquireTexture()
-            t:SetTexture(id)
+            t:SetTexture(id, "CLAMPTOBLACKADDITIVE", "CLAMPTOBLACKADDITIVE")
             tilesInUse[key] = t
         end
-        local u0 = seg.ox + (b.left - (cy + ew / 2)) * seg.kx
-        local v0 = seg.oy + (b.top - (cx + nsy / 2)) * seg.ky
+        local hw = (math.abs(axE) * lx + math.abs(ayE) * ly) / 2   -- half the box, east-west yards
+        local hh = (math.abs(axS) * lx + math.abs(ayS) * ly) / 2   -- half the box, north-south yards
+        local u0 = seg.ox + (b.left - cy - hw) * seg.kx
+        local v0 = seg.oy + (b.top - cx - hh) * seg.ky
         t:ClearAllPoints()
         t:SetPoint("TOPLEFT", child, "TOPLEFT", u0 * W, -v0 * H)
-        t:SetSize(ew * seg.kx * W, nsy * seg.ky * H)
+        t:SetSize(2 * hw * seg.kx * W, 2 * hh * seg.ky * H)
         t:SetDrawLayer("BORDER", sub)
         t:SetBlendMode("BLEND")
-        t:SetTexCoord(1, 0, 0, 0, 1, 1, 0, 1)
+        -- texture coordinates of the box's corners (top-left, bottom-left, top-right, bottom-right)
+        local function S(dE, dS) return 0.5 + (dE * axE + dS * axS) / lx end
+        local function T(dE, dS) return 0.5 - (dE * ayE + dS * ayS) / ly end
+        t:SetTexCoord(S(-hw, -hh), T(-hw, -hh), S(-hw, hh), T(-hw, hh), S(hw, -hh), T(hw, -hh), S(hw, hh), T(hw, hh))
         t:SetAlpha(alpha)
     end
 end
@@ -429,7 +441,7 @@ ns:RegisterOption({
     numberKey = "mapTerrainAlpha",
     numberDefault = 100,
     min = 10, max = 100, step = 5,
-    tooltip = "Kalimdor and Eastern Kingdoms continent and zone maps, and the map of the whole world, show the real terrain (the same pictures the minimap uses) instead of the painted map, so zooming in and out looks like one detailed map. Undercity's map shows the city itself, built from the minimap's own pictures of it. Lower the opacity to let the painted map show through. Open-air dungeons and raids get it too (see the next option); other dungeons and worlds keep the normal map.",
+    tooltip = "Kalimdor and Eastern Kingdoms continent and zone maps, and the map of the whole world, show the real terrain (the same pictures the minimap uses) instead of the painted map, so zooming in and out looks like one detailed map. Undercity's and Ironforge's maps show the city itself, built from the minimap's own pictures of it. Lower the opacity to let the painted map show through. Open-air dungeons and raids get it too (see the next option); other dungeons and worlds keep the normal map.",
     default = true,
     onChange = function() Refresh(true) end,
 })

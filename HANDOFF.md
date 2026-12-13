@@ -1,5 +1,15 @@
 # P13Tweaks – Handoff (2026-12-08, v0.35.36)
 
+## v0.35.45 (2026-12-13) - Ironforge drawn from its own minimap pictures. NOT tested in game.
+User confirmed 0.35.44's painted map, then asked for the drawn version (like Undercity).
+- Found with a scratch scan of every WMO placed (obj0 MODF) in tiles 32-35 x 39-42: Ironforge = Forever's copy FDID **7801267** (WMO id 20884, 104 groups, 108 minimap pictures), placed by tile **col 33 row 40**, origin world (-5009, -849) = the gate, **yaw 309.5** (Undercity is 179.5). Generated extents X -5076..-4588, Y -1386..-849 = the real city, so the turn direction is right.
+- `tools/gen_terrain_data.py`: CITIES has 1455; each city now writes `rot` (radians, 180 - yaw) into `ns.TerrainCities[map].rot`; `CITY_DEBUG=1` prints each city's world extents.
+- `MapTerrain.lua` `DrawCity`: general turned drawing. Each picture gets the map-aligned box around it, `SetTexCoord` with 8 values turns the picture inside, texture set with `CLAMPTOBLACKADDITIVE` wrap so outside the picture is transparent (WeakAuras does the same). At rot 0 the coordinates are exactly the old `(1,0, 0,0, 1,1, 0,1)`.
+- Unconfirmed: that the pictures line up with the player arrow and that the clamp leaves no dark edges between overlapping boxes.
+
+## v0.35.44 (2026-12-13) - Ironforge keeps the game's city map
+User: in Ironforge the map showed "the larger map", not the city. Same cause as Undercity in v0.31.18: terrain tiles are a top-down view, so on Ironforge's map (uiMap 1455) they showed the mountain surface over the city. `MapTerrain.lua` `UNDERGROUND_CITY` now has 1455 -> painted map. Not tested in game. Possible later: draw it from the city WMO's minimap pictures like Undercity (`tools/gen_terrain_data.py` CITIES, needs Ironforge's WMO FDID and placing map tile).
+
 ## v0.35.43 (2026-12-11) - Teammate upgrades (tooltip, bag icon, chat)
 - User: hovering an inventory item should say if it's better for a teammate; also a chat alert and a special icon.
 - New `Features/PartyGear.lua` (prefix `P13Gear`): each member sends W^ (their main-tree weights from CharProgress `TipWeights`, ITEM_MOD_ -> "~", _SHORT -> "!") then G^ (class, level, dual wield, 2H, own score per slot 1-18), R^ = ask resend, X = off. Receiver scores items with `ns.GearScoreWith(link, w, class)` vs the weakest fitting slot (same rule as BagUpgrades: > worst*1.03+0.5).

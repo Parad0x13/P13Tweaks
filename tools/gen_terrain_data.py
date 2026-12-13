@@ -53,8 +53,11 @@ WDT.update({w: v[0] for w, v in DUNGEONS.items()})
 #   game map (uiMap) -> name, world, WMO file data id, a map tile (col, row) whose obj0 file places the WMO.
 # The placed Undercity is Forever's newer copy (world/wmo/autogen-names/undercity/20736.wmo, WMO id 20736), not
 # the classic world/wmo/lorderon/undercity/undercity.wmo; same 216 groups.
+# Ironforge (inside the mountain) is Forever's copy world/wmo/autogen-names/.../ 7801267 (WMO id 20884, 104 groups),
+# placed by map tile col 33 row 40 at yaw 309.5 - turned, so its pictures are drawn turned (the city's `rot`).
 CITIES = {
     1458: ("Undercity", 0, 7675285, (31, 28)),
+    1455: ("Ironforge", 0, 7801267, (33, 40)),
 }
 WMO_MINIMAP_DB2 = 1323241   # dbfilesclient/wmominimaptexture.db2: group, block x, block y (+256), picture, WMO id
 WMO_PX_PER_YARD = 2         # a WMO minimap picture is 2 pixels per yard; blocks of 256 px (128 yards)
@@ -84,7 +87,8 @@ CITY_HEADER = """
 -- (WMOMinimapTexture.db2 + the WMO's group boxes + where the world's map tile places it). One row per picture:
 -- { file ID, centre world X (north), centre world Y (west), east-west yards, north-south yards, draw sublevel }.
 -- A picture's columns run north and its rows west to east, so it is drawn turned a quarter (see MapTerrain.lua).
--- Lower floors have lower sublevels and are drawn first.
+-- Lower floors have lower sublevels and are drawn first. rot = how far (radians) the building is turned from
+-- facing north (yaw 180); each picture is turned by it around its centre (the sizes are before turning).
 ns.TerrainCities = {
 """
 
@@ -304,7 +308,10 @@ def city_pieces(read_many, minimap_rows, world_wdt, wmo_fid, tile):
         ly = y0 + by * 128 + h / WMO_PX_PER_YARD / 2
         cx, cy = ox + lx * ce + ly * se, oy + ly * ce - lx * se
         pics[fid] = (fid, cx, cy, h / WMO_PX_PER_YARD, w / WMO_PX_PER_YARD, level[round(z1, 1)])
-    return sorted(pics.values(), key=lambda p: (p[5], p[0]))
+    if os.environ.get("CITY_DEBUG"):
+        xs = [p[1] for p in pics.values()]; ys = [p[2] for p in pics.values()]
+        print("  world X %.0f..%.0f  Y %.0f..%.0f  (origin %.0f, %.0f, eps %.1f deg)" % (min(xs), max(xs), min(ys), max(ys), ox, oy, math.degrees(eps)))
+    return sorted(pics.values(), key=lambda p: (p[5], p[0])), eps
 
 
 def main():
@@ -345,9 +352,9 @@ def main():
     rows = wmo_minimap_rows(read_many([WMO_MINIMAP_DB2])[WMO_MINIMAP_DB2])
     out.append(CITY_HEADER)
     for ui_map, (name, world, wmo_fid, tile) in CITIES.items():
-        pieces = city_pieces(read_many, rows, read_many([WDT[world]])[WDT[world]], wmo_fid, tile)
+        pieces, eps = city_pieces(read_many, rows, read_many([WDT[world]])[WDT[world]], wmo_fid, tile)
         print("%s: %d city pictures" % (name, len(pieces)))
-        out.append("[%d] = {   -- %s\n" % (ui_map, name))
+        out.append("[%d] = { rot = %.5f,   -- %s\n" % (ui_map, eps, name))
         for p in pieces:
             out.append("{%d, %.2f, %.2f, %g, %g, %d},\n" % p)
         out.append("},\n")
