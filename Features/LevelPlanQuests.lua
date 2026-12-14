@@ -16,6 +16,10 @@ local RUN, KILL_S, PICK_S, TALK_S = 7, 20, 6, 5   -- yards/second, seconds per k
 local CELL = 250            -- yards: spawns in the same square count as one area
 local DCELL = 35            -- yards: danger grid (a place looks ~35-70 yards around itself)
 local DANGER = 3            -- mobs this many levels above you (elites count +3) near a quest's places rule it out
+-- A quest's own target mobs (non-elite) may average up to this many levels above you. Was 2: that ruled out
+-- Young Crocolisk Skins at 19 (crocs 21-22, average 21.5) right outside Menethil, which the player was
+-- already killing, and sent the plan to Redridge instead. Now the same limit as DANGER.
+local TOO_HARD = 3
 local NEAR_START, NEAR_AREA, NEAR_END = 250, 450, 300   -- batch: how close quests must be to the anchor
 local HANDIN_NEAR = 150     -- yards: things this close (taking, handing in, objectives) are done before setting off
 local SAME_SPOT = 30        -- yards: an objective this close to the last person you talked to stays in their step
@@ -652,10 +656,10 @@ local function Plan(a)
 
     local function Done(q) return st.done[q] or QuestDone(q) end
     local function Active(q) return st.active[q] ~= nil end
-    -- mobs to kill that are too much for you right now (a boss, 3+ levels up, an elite above you)
+    -- mobs to kill that are too much for you right now (a boss, more than TOO_HARD levels up, an elite above you)
     local function TooHard(m)
         for _, ar in ipairs(m.areas) do
-            if ar.kind == "kill" and (ar.boss or ar.M > st.L + 2 or (ar.elite and ar.maxM > st.L)) then return true end
+            if ar.kind == "kill" and (ar.boss or ar.M > st.L + TOO_HARD or (ar.elite and ar.maxM > st.L)) then return true end
         end
         return false
     end
@@ -689,7 +693,7 @@ local function Plan(a)
         for _, p in ipairs(m.preG or {}) do if not Done(p) then return "needs quest " .. p end end
         if m.danger > st.L + DANGER then return ("danger: level %d mobs near its places"):format(m.danger) end
         for _, ar in ipairs(m.areas) do
-            if ar.kind == "kill" and (ar.boss or ar.M > st.L + 2 or (ar.elite and ar.maxM > st.L)) then
+            if ar.kind == "kill" and (ar.boss or ar.M > st.L + TOO_HARD or (ar.elite and ar.maxM > st.L)) then
                 return ("too hard: %s (level %s%s%s)"):format(ar.what or "?", tostring(ar.M), ar.elite and ", elite" or "", ar.boss and ", boss" or "")
             end
         end

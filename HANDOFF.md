@@ -1,5 +1,28 @@
 # P13Tweaks – Handoff (2026-12-08, v0.35.36)
 
+## v0.35.49 (2026-12-13) - Gear "about the same" band widened to +-5%. NOT tested in game.
+- User (Desktop\fff.png): Pawn said Dusty Belt (41 armor, +2 Agi +2 Spi) is +50% (BM scale) over Fine Leather Belt (40 armor, +2 Agi +2 Sta); P13 said "worse -4%". Not a bug: the swap is 2 Sta vs 2 Spi; Pawn's Classic hunter scale (Pawn/ClassicHawsJon.lua) has Spi 0.7 / Sta 0.1 / Agi 1, P13's built-in levelling BM has Sta 0.75 / Spi 0.6 / Agi 2.6. RXPGuides is disabled for Myrrah-Emarin, so built-in weights are used.
+- `CharProgress.lua`: `SAME_PCT = 5` (was 3) for the tooltip verdict; `ns.GearUpgradeFactor` (1.05) now used by BagUpgrades, Character.lua vendor search and PartyGear instead of the hard-coded 1.03.
+
+## v0.35.48 (2026-12-13) - Teammate gear hints skip items that are an upgrade for you. NOT tested in game.
+- User: a belt in their bags got the teammate (green person) icon while Pawn said it was an upgrade for them.
+- `CharProgress.lua`: new `ns.IsMyUpgrade(link, lines)` = own "P13: upgrade" verdict for the main tree (TreeVerdict kind "up"); red can't-use lines -> false, except "Requires Level".
+- `PartyGear.lua` `MineToo`: no bag icon, no chat line; tooltip line greyed with "- but it's an upgrade for you too". Icons redraw 0.5 s after PLAYER_EQUIPMENT_CHANGED.
+- Only P13's own scoring is checked, not Pawn's. If P13 and Pawn disagree on the belt, the icon stays: then compare the "P13: upgrade/worse" tooltip line with Pawn.
+
+## v0.35.47 (2026-12-13) - Leveling plan: target mobs up to 3 levels above you are no longer "too hard". NOT tested in game.
+- Snapshot (Myrrah-Emarin, Alliance Skyborne hunter 19, 18117/21300 XP, Menethil Harbor): plan sent her to Redridge (Defias Brotherhood hand-in, Hilary's Necklace) then Stormwind (Friend of the Library), ~22 min estimated.
+- Cause: `TooHard` ruled out Young Crocolisk Skins (484, 1750 XP Forever, 4 skins from Young Wetlands Crocolisk 21-22, hand-in at Menethil dock) because `ar.M` (avg 21.5) > L+2, though `DANGER` already allows 22 and she was killing them (hjmm.png). Every other Wetlands quest needs level 20; Daily Delivery (469, 830 XP) starts mid-Wetlands.
+- `LevelPlanQuests.lua`: new `TOO_HARD = 3` used by `TooHard` and `WhyNot` (non-elite targets). Elite/boss rules unchanged.
+- Still open (seen in this snapshot): travel is a straight line at 7 yd/s (Menethil -> Lakeshire runs through mountains / level-50 zones), no flight paths, and home plans never get a hearthstone step.
+- Data checked offline with QuestieDB JSON (scratchpad qdb/) + `QuestieDB/support/Forever/QuestXP/xpDB-classic.lua`.
+
+## v0.35.46 (2026-12-13) - Pet bar block: automatic taint scan. Diagnostic only, NOT tested in game.
+- User screenshot (Desktop\hjmm.png, Myrrah with Tallstrider pet): pet bar SetShown blocked again on 0.35.45. blockedLog stack is identical to v0.31.91 (BONUSACTIONBUTTON1 keybind -> CastPetAction -> PET_BAR_UPDATE -> PetActionBar OnEvent line 77 UpdateShownButtons). No taint.log on disk (taintLog was never turned on).
+- Grep found no P13 code touching the pet bar path (no hooks on CooldownFrame_Set, Spell mixin, pet globals; tooltip post-calls are Item/Unit only).
+- Core.lua `ns.TaintScan(trigger)`: `issecurevariable` over every field of PetActionBar, PetActionButton1-10 (+ container/cooldown/icon/AutoCastOverlay/Flash/HotKey), the action bar / spell mixins, a list of globals the update reads, and every `_G` key written by P13Tweaks. Saved to `P13TweaksDB.taintScan.found` ("label <- addon"). Runs automatically on the first PetAction block of a burst; also `/p13 taintscan`.
+- **Next**: after the next pet-bar block + /reload, read `taintScan` from the WTF file; the P13Tweaks-tainted entry there is the cause.
+
 ## v0.35.45 (2026-12-13) - Ironforge drawn from its own minimap pictures. NOT tested in game.
 User confirmed 0.35.44's painted map, then asked for the drawn version (like Undercity).
 - Found with a scratch scan of every WMO placed (obj0 MODF) in tiles 32-35 x 39-42: Ironforge = Forever's copy FDID **7801267** (WMO id 20884, 104 groups, 108 minimap pictures), placed by tile **col 33 row 40**, origin world (-5009, -849) = the gate, **yaw 309.5** (Undercity is 179.5). Generated extents X -5076..-4588, Y -1386..-849 = the real city, so the turn direction is right.
@@ -20,7 +43,7 @@ User: in Ironforge the map showed "the larger map", not the city. Same cause as 
 - Options: /p13 > Misc > "Teammates' gear" (partyGear, partyGearTooltip, partyGearIcon, partyGearChat). Commands `/p13 gear`, `/p13 geardemo` (pretend teammate, own class, gear 60%, empty hands/feet/back).
 - NOT tested in game; no Lua syntax checker available (not even load-tested).
 
-## OPEN (2026-12-10, v0.35.41, no code change) - pet bar SetShown blocked again
+## OPEN (2026-12-10, v0.35.41, no code change) - pet bar SetShown blocked again (see v0.35.46: taint scan added)
 - User screenshot (Desktop\wrong.png): "the game blocked PetActionButton10:SetShown() / PetActionBarButtonContainer10:SetShown() (ADDON_ACTION_BLOCKED)" - same as v0.31.91, so removing SlotReady's shared Cooldown-metatable hooks did NOT fix it (or wasn't the only cause).
 - SavedVariables on disk (written 15:29) predate the event: no stack yet. Core.lua handler does save it (blockedLog max 10, blockedAny max 20; 20 entries per burst).
 - Blizzard code read (casc_named.py -> scratch): PetActionBarMixin:Update -> UpdateButtonState (GetPetActionInfo, `_G[name]`/`_G[texture]` for token actions, Spell:ContinueWithCancelOnSpellLoad) -> UpdateCooldowns (CooldownFrame_Set; if GameTooltip:GetOwner()==button then button:OnEnter -> tooltip, so our TooltipDataProcessor/HookScript tooltip hooks in CharProgress.lua:888 and QuestShare.lua:2178 run inside) -> ActionBarMixin:UpdateShownButtons (ActionBar.lua ~201: numButtonsShowable, GetAttribute("statehidden"), GetShowGrid, HasAction) -> SetShown blocked. Suspects: tooltip post-calls writing to tooltip/button fields, or a leaked/overwritten global read there. Unconfirmed.

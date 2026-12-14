@@ -130,7 +130,7 @@ local function ForMember(link, m)
         end
     end
     if loc == "INVTYPE_2HWEAPON" then worst, worstInv = (m.eq[16] or 0) + (m.eq[17] or 0), 16 end
-    if not worstInv or not (score > worst * 1.03 + 0.5) then return nil end
+    if not worstInv or not (score > worst * (ns.GearUpgradeFactor or 1.05) + 0.5) then return nil end
     local pct = worst > 0 and math.floor((score / worst - 1) * 100 + 0.5) or nil
     if pct and pct >= 200 then pct = nil end   -- "+2321%" says nothing
     return { pct = pct, slotName = (ns.GearSlotNames or {})[worstInv] or "slot", needLevel = needLevel, empty = worst <= 0 }
@@ -181,6 +181,14 @@ local function BagLines(bag, slot)
     return ok and data and data.lines or nil
 end
 
+-- Better for me (my own "P13: upgrade" verdict): then it isn't offered to a teammate - no bag icon, no chat
+-- line, and the tooltip line goes grey. (User: a belt Pawn called an upgrade for them got the teammate icon.)
+local function MineToo(link, lines)
+    if not ns.IsMyUpgrade then return false end
+    local ok, mine = pcall(ns.IsMyUpgrade, link, lines)
+    return ok and mine or false
+end
+
 ---------------------------------------------------------------------------
 -- Tooltip
 ---------------------------------------------------------------------------
@@ -192,9 +200,11 @@ local function OnItemTooltip(tooltip, data)
     local ups = UpgradesFor(link)
     if #ups == 0 then return end
     local stuck = StuckWithMe(data and data.lines)
+    local mine = not stuck and MineToo(link, data and data.lines)
     for _, u in ipairs(ups) do
-        tooltip:AddLine((stuck and GREY_T or GREEN_T) .. "P13: upgrade for |r" .. Describe(u[1], u[2], u[3])
-            .. (stuck and (GREY_T .. " - but it's soulbound|r") or ""))
+        tooltip:AddLine(((stuck or mine) and GREY_T or GREEN_T) .. "P13: upgrade for |r" .. Describe(u[1], u[2], u[3])
+            .. (stuck and (GREY_T .. " - but it's soulbound|r") or "")
+            .. (mine and (GREY_T .. " - but it's an upgrade for you too|r") or ""))
     end
     tooltip:Show()
 end
@@ -221,7 +231,10 @@ local function BagHasUpgrade(bag, slot)
     local c = bagCache[key]
     if c and c.link == link then return c.any end
     local any = false
-    if #UpgradesFor(link) > 0 then any = not StuckWithMe(BagLines(bag, slot)) end
+    if #UpgradesFor(link) > 0 then
+        local lines = BagLines(bag, slot)
+        any = not StuckWithMe(lines) and not MineToo(link, lines)
+    end
     bagCache[key] = { link = link, any = any }
     return any
 end
@@ -261,7 +274,8 @@ local function ScanBags()
             local link = C_Container.GetContainerItemLink(bag, slot)
             if link then
                 local ups = UpgradesFor(link)
-                if #ups > 0 and not StuckWithMe(BagLines(bag, slot)) then
+                local lines = #ups > 0 and BagLines(bag, slot)
+                if #ups > 0 and not StuckWithMe(lines) and not MineToo(link, lines) then
                     local fresh = {}
                     for _, u in ipairs(ups) do
                         local key = link .. "|" .. u[1]
@@ -526,6 +540,8 @@ frame:SetScript("OnEvent", function(_, event, a1, a2, a3, a4)
         if next(members) then wipe(bagCache); Later("scan", 1, ScanBags) end
     else
         -- my gear, level or talents changed (the weights are re-read at most every 10 s, so wait that long)
+        -- (also redraw the icons: what's an upgrade for me - and so not offered - depends on what I wear)
+        if next(members) then Later("mine", event == "PLAYER_EQUIPMENT_CHANGED" and 0.5 or 11, RefreshIcons) end
         Later("send", event == "PLAYER_EQUIPMENT_CHANGED" and 2 or 11, function() SendMine(false) end)
     end
 end)

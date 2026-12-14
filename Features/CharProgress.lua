@@ -544,6 +544,11 @@ local function Score(link, w, equipLoc, parts, classToken)
     return s
 end
 
+-- How much better (percent) an item must be to count as an upgrade; within +-this it's "about the same".
+-- Was 3: a Dusty Belt (+2 Agi +2 Spi) vs Fine Leather Belt (+2 Agi +2 Sta) came out "worse -4%" in red.
+local SAME_PCT = 5
+ns.GearUpgradeFactor = 1 + SAME_PCT / 100   -- (Character.lua, PartyGear.lua: score > worst * this + 0.5)
+
 -- equip location -> inventory slots it can go in
 local SLOTS_OF = {
     INVTYPE_HEAD = { 1 }, INVTYPE_NECK = { 2 }, INVTYPE_SHOULDER = { 3 }, INVTYPE_CHEST = { 5 }, INVTYPE_ROBE = { 5 },
@@ -611,7 +616,7 @@ local function BagUpgrades(w)
                         if loc == "INVTYPE_2HWEAPON" and equipped[17] then
                             worst = (equipped[16] and equipped[16].score or 0) + equipped[17].score
                         end
-                        if worstInv and worst ~= math.huge and score > worst * 1.03 + 0.5 then
+                        if worstInv and worst ~= math.huge and score > worst * ns.GearUpgradeFactor + 0.5 then
                             out[#out + 1] = { link = link, bag = bag, slot = slot, inv = worstInv, slotName = SLOT_NAMES[worstInv],
                                 gain = worst > 0 and (score / worst - 1) or nil, old = equipped[worstInv] and equipped[worstInv].link }
                         end
@@ -873,13 +878,36 @@ TreeVerdict = function(link, loc, slots, w, why, later)
     if pct >= 200 then
         -- yours has next to nothing this tree uses: "+2321%" says nothing, so no number
         return GREEN_T .. ("P13: big upgrade - your %s has almost nothing for this%s|r"):format(slotName, later), "up"
-    elseif pct >= 3 then
+    elseif pct >= SAME_PCT then
         return GREEN_T .. ("P13: upgrade +%d%% over your %s%s|r"):format(pct, slotName, later), "up"
-    elseif pct > -3 then
+    elseif pct > -SAME_PCT then
         return GREY_T .. ("P13: about the same as your %s (%+d%%)%s|r"):format(slotName, pct, later), "same"
     else
         return RED_T .. ("P13: worse -%d%% vs your %s|r"):format(-pct, slotName), "worse"
     end
+end
+
+-- Is this item an upgrade for ME (main talent tree, same rule as the "P13: upgrade" tooltip line)?
+-- `lines` = the item's tooltip lines (C_TooltipInfo), so gear the game marks red (can't use) counts as no.
+-- Used by PartyGear.lua: an item that's better for you isn't offered to a teammate.
+function ns.IsMyUpgrade(link, lines)
+    if not link then return false end
+    local loc = select(9, GetItemInfo(link))
+    local slots = loc and SLOTS_OF[loc]
+    if not slots then return false end
+    for _, l in ipairs(lines or {}) do
+        if IsRed(l.leftColor) or IsRed(l.rightColor) then
+            local lvl = type(l.leftText) == "string" and tonumber(l.leftText:match("^Requires Level (%d+)"))
+            if not lvl then return false end
+        end
+    end
+    for _, inv in ipairs(slots) do
+        if GetInventoryItemLink("player", inv) == link then return false end
+    end
+    local w = TipWeights()
+    if not w then return false end
+    local _, kind = TreeVerdict(link, loc, slots, w, nil, "")
+    return kind == "up"
 end
 
 local function OnItemTooltip(tooltip, data)

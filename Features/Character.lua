@@ -985,7 +985,7 @@ local function SearchUpgrades()
                             if c.loc == "INVTYPE_2HWEAPON" then worst = (mainScore or 0) + (Equipped(17) or 0) end
                             local empty = worst == nil
                             worst = worst or 0
-                            if c.score > worst * 1.03 + 0.5 then
+                            if c.score > worst * (ns.GearUpgradeFactor or 1.05) + 0.5 then
                                 local pct = (not empty and worst > 0) and math.floor((c.score / worst - 1) * 100 + 0.5) or nil
                                 local old = upgrades[inv]
                                 if not old or c.score > old.score then

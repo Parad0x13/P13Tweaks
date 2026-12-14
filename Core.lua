@@ -116,10 +116,89 @@ events:SetScript("OnEvent", function(self, event, arg1)
     end
 end)
 
+-- Taint scan: which variables were last written by an addon, so the next blocked action can be traced
+-- to the exact variable. issecurevariable(table, key) gives (isSecure, addonThatWroteIt). Looks at every
+-- field of the pet bar, its buttons and their parts, the mixins and helpers the pet bar update uses, and
+-- every global written by P13Tweaks. Saved to P13TweaksDB.taintScan (read from the SavedVariables file).
+-- Made for the pet bar block (PetActionButtonN:SetShown blocked in combat after a pet ability, v0.31.91
+-- and again in 0.35.41/0.35.45).
+function ns.TaintScan(trigger)
+    if not issecurevariable then return nil end
+    local found, seen = {}, {}
+    local function Check(t, key, label)
+        local ok, secure, by = pcall(issecurevariable, t, key)
+        if ok and not secure then
+            local line = label .. " <- " .. tostring(by)
+            if not seen[line] then seen[line] = true; table.insert(found, line) end
+        end
+    end
+    local function Fields(t, label)
+        if type(t) ~= "table" then return end
+        for k in pairs(t) do
+            if type(k) == "string" or type(k) == "number" then Check(t, k, label .. "." .. tostring(k)) end
+        end
+    end
+    -- Globals the pet bar update reads (Blizzard_ActionBar/Shared/PetActionBar.lua + ActionBar.lua).
+    local GLOBALS = { "PetActionBar", "PetHasActionBar", "UnitIsVisible", "GetPetActionInfo", "GetPetActionCooldown",
+        "GetPetActionSlotUsable", "IsPetAttackAction", "CooldownFrame_Set", "CooldownFrame_Clear", "GameTooltip",
+        "PET_ACTION_HIGHLIGHT_MARKS", "SharedActionButton_RefreshSpellHighlight", "Spell", "SpellMixin",
+        "SpellEventListener", "C_ActionBar", "C_Spell", "tInvert", "TOOLTIP_UPDATE_TIME", "GetCVarBool", "GetCVar",
+        "ActionButton_UpdateRangeIndicator", "NUM_PET_ACTION_SLOTS", "CastPetAction", "table", "pairs", "ipairs",
+        "PET_DEFENSIVE_TEXTURE", "PET_AGGRESSIVE_TEXTURE", "PET_DEFENSIVEASSIST_TEXTURE", "PET_PASSIVE_TEXTURE",
+        "PET_ASSIST_TEXTURE", "PET_ATTACK_TEXTURE", "PET_FOLLOW_TEXTURE", "PET_WAIT_TEXTURE", "PET_DISMISS_TEXTURE",
+        "PET_MOVE_TO_TEXTURE", "PET_ACTION_ATTACK", "PET_ACTION_FOLLOW", "PET_ACTION_WAIT", "PET_ACTION_MOVE_TO",
+        "PET_MODE_AGGRESSIVE", "PET_MODE_DEFENSIVE", "PET_MODE_PASSIVE", "PET_MODE_ASSIST", "PET_MODE_DEFENSIVEASSIST",
+        "PET_ACTION_DISMISS", "KeybindFrames_InQuickKeybindMode", "IsModifiedClick", "GetBindingKey", "GetBindingText",
+        "GameTooltip_SetDefaultAnchor", "MainMenuBar", "EventRegistry" }
+    for _, g in ipairs(GLOBALS) do Check(_G, g, "_G." .. g) end
+    -- Every field of the bar, the mixins, and each button with its parts.
+    for _, m in ipairs({ "PetActionBar", "PetActionBarMixin", "ActionBarMixin", "PetActionButtonMixin",
+        "BaseActionButtonMixin", "SmallActionButtonMixin", "ActionButtonMixin", "QuickKeybindButtonTemplateMixin",
+        "SpellMixin", "Spell", "SpellEventListener", "AutoCastOverlayMixin", "C_ActionBar", "C_Spell", "table",
+        "GameTooltip", "PET_ACTION_HIGHLIGHT_MARKS" }) do
+        Fields(_G[m], m)
+    end
+    for i = 1, 10 do
+        local b = _G["PetActionButton" .. i]
+        if b then
+            local n = "PetActionButton" .. i
+            Fields(b, n)
+            Fields(b.container, n .. ".container")
+            Fields(b.cooldown, n .. ".cooldown")
+            Fields(b.icon, n .. ".icon")
+            Fields(b.AutoCastOverlay, n .. ".AutoCastOverlay")
+            Fields(b.Flash, n .. ".Flash")
+            Fields(b.HotKey, n .. ".HotKey")
+        end
+    end
+    if PetActionBar then
+        Fields(PetActionBar.actionButtons, "PetActionBar.actionButtons")
+        Fields(PetActionBar.shownButtonContainers, "PetActionBar.shownButtonContainers")
+    end
+    -- Any global P13Tweaks wrote (a leaked variable, or one of the game's own overwritten).
+    for k in pairs(_G) do
+        if type(k) == "string" then
+            local ok, secure, by = pcall(issecurevariable, _G, k)
+            if ok and not secure and by == ADDON_NAME then
+                local line = "_G." .. k .. " <- " .. ADDON_NAME
+                if not seen[line] then seen[line] = true; table.insert(found, line) end
+            end
+        end
+    end
+    table.sort(found)
+    while #found > 300 do table.remove(found) end
+    if P13TweaksDB then
+        P13TweaksDB.taintScan = { when = date("%Y-%m-%d %H:%M:%S"), version = ns.version, trigger = trigger,
+            combat = InCombatLockdown and InCombatLockdown() or nil, found = found }
+    end
+    return found
+end
+
 -- When the game blocks one of our actions ("P13Tweaks has been blocked from an action only available to the
 -- Blizzard UI"), say which function it was and keep the last few in P13TweaksDB.blockedLog (with the call
 -- stack), so it can be read from the SavedVariables file afterwards.
 do
+    local lastScan = 0
     local ev = CreateFrame("Frame")
     ev:RegisterEvent("ADDON_ACTION_BLOCKED")
     ev:RegisterEvent("ADDON_ACTION_FORBIDDEN")
@@ -152,6 +231,15 @@ do
             P13TweaksDB.blockedLog = P13TweaksDB.blockedLog or {}
             table.insert(P13TweaksDB.blockedLog, entry)
             while #P13TweaksDB.blockedLog > 10 do table.remove(P13TweaksDB.blockedLog, 1) end
+        end
+        -- Pet bar block: scan right away (once per burst - the game sends one event per button) so the
+        -- tainted variable is caught while it's still tainted.
+        if entry.func:find("PetAction", 1, true) and GetTime() - lastScan > 5 then
+            lastScan = GetTime()
+            local ok, found = pcall(ns.TaintScan, entry.func)
+            if ok and found then
+                ns:Print(("taint scan saved (%d suspect variables). /reload so it's written to disk."):format(#found))
+            end
         end
         ns:Print("|cffff5555the game blocked|r " .. entry.func .. " (" .. event .. "). Saved for diagnosis - please mention it.")
     end)
@@ -259,6 +347,12 @@ ns.commands = {}
 function ns:RegisterCommand(word, help, func)
     self.commands[word:lower()] = { help = help, func = func }
 end
+
+ns:RegisterCommand("taintscan", "save which game variables an addon changed (for blocked-action reports)", function()
+    local found = ns.TaintScan("command")
+    if not found then ns:Print("this client has no taint check."); return end
+    ns:Print(("taint scan saved (%d suspect variables). /reload so it's written to disk."):format(#found))
+end)
 
 SLASH_P13TWEAKS1 = "/p13"
 SLASH_P13TWEAKS2 = "/p13tweaks"
