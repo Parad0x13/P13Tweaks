@@ -1291,9 +1291,14 @@ local function MakeProfBlock()
         "Puts the map waypoint on the closest trainer who can teach your next rank of this profession.",
         function() if b.prof and ns.GuideToProfTrainer then ns.GuideToProfTrainer(b.prof) end end)
     b.trainer:SetWidth(70)
+    -- Mining only: where to smelt (shown in RefreshProfs)
+    b.forge = MarkButton(content, "Forge", "Mark nearest forge",
+        "Puts the map waypoint on the closest forge, where you can smelt ore. Prefers a forge in a town of your side.",
+        function() if ns.GuideToForge then ns.GuideToForge() end end)
+    b.forge:SetWidth(60)
     b.tips = content:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
     b.tips:SetJustifyH("LEFT"); b.tips:SetSpacing(2)
-    b.all = { b.icon, b.name, b.rank, b.bar, b.trainer, b.tips }
+    b.all = { b.icon, b.name, b.rank, b.bar, b.trainer, b.forge, b.tips }
     return b
 end
 
@@ -1330,9 +1335,11 @@ local function RefreshProfs(y)
         b.rank:ClearAllPoints(); b.rank:SetPoint("LEFT", b.name, "RIGHT", 6, 0)
         b.rank:SetText(RANK_BY_CAP[p.max] or "")
         b.trainer:ClearAllPoints(); b.trainer:SetPoint("TOPRIGHT", content, "TOPRIGHT", 0, y)
+        local isMining = p.skillLine == 186
+        b.forge:ClearAllPoints(); b.forge:SetPoint("RIGHT", b.trainer, "LEFT", -4, 0)
         b.bar:ClearAllPoints()
         b.bar:SetPoint("BOTTOMLEFT", b.icon, "BOTTOMRIGHT", 6, 0)
-        b.bar:SetPoint("RIGHT", b.trainer, "LEFT", -8, 0)
+        b.bar:SetPoint("RIGHT", isMining and b.forge or b.trainer, "LEFT", -8, 0)
         b.bar:SetMinMaxValues(0, p.max); b.bar:SetValue(p.level)
         local atCap = p.level >= p.max
         if atCap and NEXT_RANK[p.max] then b.bar:SetStatusBarColor(1, 0.25, 0.25)       -- capped: go train
@@ -1345,6 +1352,7 @@ local function RefreshProfs(y)
         b.tips:ClearAllPoints(); b.tips:SetPoint("TOPLEFT", 30, y); b.tips:SetWidth(contentW - 34)
         b.tips:SetText(table.concat(tips, "\n"))
         for _, w in ipairs(b.all) do w:Show() end
+        b.forge:SetShown(isMining)
         y = y - (b.tips:GetStringHeight() or 0) - 10
     end
     for j = #list + 1, #profs.blocks do for _, w in ipairs(profs.blocks[j].all) do w:Hide() end end

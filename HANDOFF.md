@@ -1,5 +1,21 @@
 # P13Tweaks – Handoff (2026-12-08, v0.35.36)
 
+## v0.35.52 (2026-12-16) - Zephras Isle probable forges. NOT tested in game.
+- User: "I hear there is one in Shen'dar village". QuestieDB has no subzone names; zone 16593 has two <Blacksmith> NPCs: Aedi Thriceforged 44.88,44.37 (next to Messana Crestwind <Miner>, innkeeper Coriella 43.0,43.2, mage trainer - presumed Shen'dar, unconfirmed) and Daeann Steelwind 65.47,80.28 (next to Halavuul Cragwind <Mining Trainer>).
+- `ProfCap.lua` `ZEPHRAS_FORGES`: both added to the "FORGE" list (sub "by <NPC>, not confirmed"; FORGE_SAFE now keeps `sub`). Learned forges still win when closer. If one of these has no forge, remove it.
+
+## v0.35.51 (2026-12-16) - Forges learned in game (Zephras Isle). NOT tested in game.
+- User: Zephras Isle has forges but Mark closest Forge didn't find them. QuestieDB has NO forge objects in zone 16593 (only a Basic Campfire). The client's Zephras map files (world 2991, scratchpad zforge.py: obj0 MDDF + WMO MODI, M2 names) have no forge/anvil doodads either; only 4 WMOs (7704159) holding "TwilightsHammer_SmeltingPot_02", unknown if usable. Forges are server-placed gameobjects.
+- `ProfCap.lua`: `P13TweaksDB.forges` = learned forges { uiMap, x, y, name, how }. Learned from UNIT_SPELLCAST_SUCCEEDED of a "Smelt ..." spell (how "smelt", exact) and from GameTooltip showing a world object whose first line is a forge name or ends in "Forge" (not The Black Forge; owner UIParent, no mouseover unit, no item; how "hover" = player's spot, upgraded by a later smelt within 40 yd). Chat line "Forge remembered: ...". Tooltip check is pcall'd (secret values) and runs from the Object TooltipDataProcessor post-call + GameTooltip OnShow.
+- `GuideToForge`: nearest of learned forge vs QuestieDB FORGE_SAFE (learned counts as safe), else any QuestieDB forge with the warning. `GuideTo` split: `ShowChoice(c, note)` does the waypoint + chat line.
+- If hover learning doesn't fire on Zephras, the forge's tooltip probably isn't on GameTooltip/UIParent or has another name: smelting once there still works.
+
+## v0.35.50 (2026-12-16) - Mark closest Forge (smelting), for miners. NOT tested in game.
+- User: "If the user has the Mining Profession add an option to mark the closest place they can smelt at".
+- `ProfCap.lua`: QuestieDB objects named Forge / Heated Forge / The Great Forge / Thunder Bluff Forge -> key "FORGE" (names checked in QuestieDB Forever object data; The Black Forge and Dredan's Forge left out). `BuildSafeForges` (lazy, first use) keeps forges within 80 yd of an own-faction VENDOR/REPAIR/INN/blacksmith-trainer spawn as "FORGE_SAFE"; `GuideToForge` uses that on this continent, else any forge + a yellow "may be in enemy territory" line.
+- Where: portrait right-click menu "Mark closest Forge (smelting)" (only when Mining is learned; under the existing classTrainerMenu option, tooltip updated), Character tab > Professions: "Forge" button on the Mining row, `/p13 forge`.
+- No Lua syntax check run (lupa install was blocked); diff read by hand.
+
 ## v0.35.49 (2026-12-13) - Gear "about the same" band widened to +-5%. NOT tested in game.
 - User (Desktop\fff.png): Pawn said Dusty Belt (41 armor, +2 Agi +2 Spi) is +50% (BM scale) over Fine Leather Belt (40 armor, +2 Agi +2 Sta); P13 said "worse -4%". Not a bug: the swap is 2 Sta vs 2 Spi; Pawn's Classic hunter scale (Pawn/ClassicHawsJon.lua) has Spi 0.7 / Sta 0.1 / Agi 1, P13's built-in levelling BM has Sta 0.75 / Spi 0.6 / Agi 2.6. RXPGuides is disabled for Myrrah-Emarin, so built-in weights are used.
 - `CharProgress.lua`: `SAME_PCT = 5` (was 3) for the tooltip verdict; `ns.GearUpgradeFactor` (1.05) now used by BagUpgrades, Character.lua vendor search and PartyGear instead of the hard-coded 1.03.

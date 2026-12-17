@@ -39,6 +39,20 @@ local NEXT_RANK_BY_CAP = { [75] = 2, [150] = 3, [225] = 4, [300] = 5, [375] = 6 
 
 local TRAINER_FLAG = 16
 
+-- QuestieDB object names of forges that work for Smelting (checked against QuestieDB's
+-- Forever data). Left out: "The Black Forge" (Blackrock Depths, Dark Iron only) and
+-- "Dredan's Forge" (one spawn in Western Plaguelands, unclear if it's a real forge).
+local FORGE_NAMES = {
+    ["Forge"] = true, ["Heated Forge"] = true, ["The Great Forge"] = true,
+    ["Thunder Bluff Forge"] = true,
+}
+-- Zephras Isle (QuestieDB zone 16593): blacksmith spots used as probable forges (see BuildTrainers).
+-- The first is the village with an inn, a miner and a mage trainer - likely Shen'dar.
+local ZEPHRAS_FORGES = {
+    { x = 44.88, y = 44.37, by = "Aedi Thriceforged <Blacksmith>" },     -- next to Messana Crestwind <Miner>
+    { x = 65.47, y = 80.28, by = "Daeann Steelwind <Blacksmith>" },      -- next to the Mining Trainer
+}
+
 -- Rank number named in a trainer's title ("expert blacksmith" -> 3), nil for "X Trainer".
 local function TitleRank(sub)
     if sub:find("grand master", 1, true) then return 6 end
@@ -272,21 +286,84 @@ local function BuildTrainers()
         end
     end
 
-    -- Mailboxes are objects, not NPCs (any faction can use them).
+    -- Mailboxes and forges are objects, not NPCs (any faction can use them).
     if lib.Object and lib.Object.GetAllIds and lib.Object.Get then
         local OGet = lib.Object.Get
         for _, id in ipairs(lib.Object.GetAllIds()) do
             local okN, name = pcall(OGet, id, "name")
-            if okN and name == "Mailbox" then
+            local key = okN and (name == "Mailbox" and "MAILBOX" or FORGE_NAMES[name] and "FORGE")
+            if key then
                 local _, spawns = pcall(OGet, id, "spawns")
                 if type(spawns) == "table" then
-                    trainers.MAILBOX = trainers.MAILBOX or {}
-                    table.insert(trainers.MAILBOX, { id = id, name = "Mailbox", spawns = spawns })
+                    trainers[key] = trainers[key] or {}
+                    table.insert(trainers[key], { id = id, name = name, spawns = spawns })
                 end
             end
         end
     end
+    -- Zephras Isle has forges in game but none in QuestieDB: stand-ins at its two <Blacksmith>
+    -- NPCs (QuestieDB spots), who stand by a miner / the mining trainer. Not confirmed forges.
+    trainers.FORGE = trainers.FORGE or {}
+    for _, z in ipairs(ZEPHRAS_FORGES) do
+        table.insert(trainers.FORGE, { id = 0, name = "Forge", sub = "by " .. z.by .. ", not confirmed",
+                                       spawns = { [16593] = { { z.x, z.y } } } })
+    end
     return trainers
+end
+
+-- Forges in towns of your side: a forge with one of your faction's vendors, repairers,
+-- innkeepers or blacksmith trainers within FORGE_SAFE_YD yards (the forge objects carry
+-- no faction, so this keeps you out of enemy towns). Stored under "FORGE_SAFE", built
+-- once on first use (needs the map API, so not at load).
+local FORGE_SAFE_YD = 80
+local function BuildSafeForges(list)
+    if list.FORGE_SAFE then return end
+    list.FORGE_SAFE = {}
+    local areaMap = LoadAreaMap()
+    local function EachPos(entries, fn)
+        for _, t in ipairs(entries or {}) do
+            for area, points in pairs(t.spawns) do
+                local uiMap = areaMap[area]
+                if uiMap and uiMap ~= 0 and type(points) == "table" then
+                    for _, pt in ipairs(points) do
+                        local x, y = pt[1], pt[2]
+                        if x and y and x >= 0 and y >= 0 then
+                            local cont, w = C_Map.GetWorldPosFromMapPos(uiMap, CreateVector2D(x / 100, y / 100))
+                            if cont and w then fn(t, area, pt, cont, w.x, w.y) end
+                        end
+                    end
+                end
+            end
+        end
+    end
+    local friends = {}   -- continent -> { x1, y1, x2, y2, ... }
+    for _, key in ipairs({ "VENDOR", "REPAIR", "INN", 164 }) do
+        EachPos(list[key], function(_, _, _, cont, x, y)
+            local f = friends[cont] or {}
+            friends[cont] = f
+            f[#f + 1] = x; f[#f + 1] = y
+        end)
+    end
+    local byForge = {}
+    local r2 = FORGE_SAFE_YD * FORGE_SAFE_YD
+    EachPos(list.FORGE, function(t, area, pt, cont, x, y)
+        local f = friends[cont]
+        if not f then return end
+        for i = 1, #f, 2 do
+            local dx, dy = f[i] - x, f[i + 1] - y
+            if dx * dx + dy * dy <= r2 then
+                local s = byForge[t]
+                if not s then
+                    s = { id = t.id, name = t.name, sub = t.sub, spawns = {} }
+                    byForge[t] = s
+                    table.insert(list.FORGE_SAFE, s)
+                end
+                s.spawns[area] = s.spawns[area] or {}
+                table.insert(s.spawns[area], pt)
+                return
+            end
+        end
+    end)
 end
 
 -- For other features: NPCs of one kind ("BANK", "AUCTION", GOODS_KEY...) as
@@ -408,6 +485,7 @@ local function InBootyBay()
     return sub == "Booty Bay" or mini == "Booty Bay"
 end
 
+local ShowChoice
 local function GuideTo(p)
     local c, note
     if p.skillLine == 356 and p.max == 150 and InBootyBay() then
@@ -416,6 +494,10 @@ local function GuideTo(p)
     end
     if not c then c, note = FindTrainer(p) end
     if not c then ns:Print(note); return end
+    ShowChoice(c, note)
+end
+-- Waypoint + chat line for a found place c = { t = {name, sub}, uiMap, x, y (0-100), dist }.
+ShowChoice = function(c, note)
     local info = C_Map.GetMapInfo(c.uiMap)
     local zone = info and info.name or ("map " .. c.uiMap)
     local title = c.t.sub and (" <" .. c.t.sub .. ">") or ""   -- auctioneers found by NPC flag may have no title
@@ -614,6 +696,126 @@ local function GuideToMailbox()
     GuideTo({ name = "Mailbox", skillLine = "MAILBOX" })
 end
 
+-- Nearest forge, for Smelting: one in a town of your side if there's one on this continent,
+-- otherwise any forge (could be in an enemy town or a hostile camp - said so in chat).
+--
+-- QuestieDB misses some forges (none at all on Zephras Isle), and the game's map files don't
+-- have them either (forges are placed by the server). So forges are also LEARNED in game and
+-- kept in P13TweaksDB.forges (account-wide), as { uiMap, x, y (0-100), name, how }:
+--   how = "smelt": you smelted there (a forge is within a few yards) - exact;
+--   how = "hover": you moused over a forge (you were somewhere near it) - replaced by a smelt.
+local LEARN_SAME_YD = 40   -- a learned spot this close to another counts as the same forge
+
+local function MyMapPos()
+    local map = C_Map.GetBestMapForUnit("player")
+    local pos = map and C_Map.GetPlayerMapPosition(map, "player")
+    if not pos then return end
+    local x, y = pos:GetXY()
+    if not x or x <= 0 or y <= 0 then return end
+    return map, x * 100, y * 100
+end
+local function WorldOf(uiMap, x, y)
+    local cont, w = C_Map.GetWorldPosFromMapPos(uiMap, CreateVector2D(x / 100, y / 100))
+    if cont and w then return cont, w.x, w.y end
+end
+
+local function LearnForge(name, how)
+    if not P13TweaksDB then return end
+    local map, x, y = MyMapPos()
+    if not map then return end
+    local cont, wx, wy = WorldOf(map, x, y)
+    if not cont then return end
+    P13TweaksDB.forges = P13TweaksDB.forges or {}
+    for _, f in ipairs(P13TweaksDB.forges) do
+        local c2, fx, fy = WorldOf(f.uiMap, f.x, f.y)
+        if c2 == cont and (fx - wx) ^ 2 + (fy - wy) ^ 2 <= LEARN_SAME_YD * LEARN_SAME_YD then
+            if how == "smelt" and f.how ~= "smelt" then   -- a smelt pins it down exactly
+                f.uiMap, f.x, f.y, f.how = map, x, y, "smelt"
+            end
+            return
+        end
+    end
+    table.insert(P13TweaksDB.forges, { uiMap = map, x = x, y = y, name = name or "Forge", how = how })
+    local info = C_Map.GetMapInfo(map)
+    ns:Print(("Forge remembered: %s %.1f, %.1f"):format(info and info.name or "?", x, y))
+end
+
+-- Nearest learned forge on your continent, as a ShowChoice place (nil if none).
+local function NearestLearnedForge()
+    local myCont, myPos = PlayerWorld()
+    if not (myCont and P13TweaksDB and P13TweaksDB.forges) then return end
+    local best
+    for _, f in ipairs(P13TweaksDB.forges) do
+        local cont, fx, fy = WorldOf(f.uiMap, f.x, f.y)
+        if cont == myCont then
+            local d = math.sqrt((fx - myPos.x) ^ 2 + (fy - myPos.y) ^ 2)
+            if not best or d < best.dist then
+                best = { t = { name = f.name or "Forge", sub = f.how == "hover" and "seen nearby" or nil },
+                         uiMap = f.uiMap, x = f.x, y = f.y, dist = d }
+            end
+        end
+    end
+    return best
+end
+
+local function GuideToForge()
+    local learned = NearestLearnedForge()
+    local list = BuildTrainers()
+    local c
+    if list and list.FORGE and #list.FORGE > 0 then
+        BuildSafeForges(list)
+        c = #list.FORGE_SAFE > 0 and FindTrainer({ name = "Forge", skillLine = "FORGE_SAFE" }) or nil
+        if c and not c.dist then c = nil end
+    end
+    -- learned forges are ones you've been at, so they count as safe
+    if learned and (not c or learned.dist <= c.dist) then ShowChoice(learned); return end
+    if c then ShowChoice(c); return end
+    if not list then ns:Print("QuestieDB isn't installed or loaded, and no forge has been learned here yet.") end
+    if list and list.FORGE and #list.FORGE > 0 then
+        local any, note = FindTrainer({ name = "Forge", skillLine = "FORGE" })
+        if any and any.dist then
+            ShowChoice(any, "No forge in a friendly town known on this continent - this one may be in enemy or hostile territory.")
+            return
+        end
+    end
+    ns:Print("No forge known on this continent yet. Smelt at a forge or mouse over one once and P13 remembers it.")
+end
+ns.GuideToForge = GuideToForge
+
+-- Learning: a successful Smelt cast, or a forge under the mouse.
+local learnEvents = CreateFrame("Frame")
+learnEvents:RegisterUnitEvent("UNIT_SPELLCAST_SUCCEEDED", "player")
+learnEvents:SetScript("OnEvent", function(_, _, _, _, spellID)
+    local name = spellID and (C_Spell and C_Spell.GetSpellName and C_Spell.GetSpellName(spellID)
+        or GetSpellInfo and GetSpellInfo(spellID))
+    if type(name) == "string" and name:find("^Smelt ") then LearnForge("Forge", "smelt") end
+end)
+-- Forever's own forges may have other names: anything ending in "Forge" counts, except
+-- the Dark Iron one in Blackrock Depths.
+local function IsForgeName(text)
+    return type(text) == "string" and (FORGE_NAMES[text] or (text:find("Forge$") and text ~= "The Black Forge"))
+end
+local function CheckTooltip(tip)
+    if tip ~= GameTooltip or tip:GetOwner() ~= UIParent then return end   -- world objects use the default anchor
+    local line = _G.GameTooltipTextLeft1
+    local text = line and line:GetText()
+    if not IsForgeName(text) or UnitExists("mouseover") then return end
+    local ok, link = pcall(tip.GetItem, tip)
+    if ok and link then return end
+    LearnForge(text, "hover")
+end
+if TooltipDataProcessor and TooltipDataProcessor.AddTooltipPostCall and Enum.TooltipDataType
+    and Enum.TooltipDataType.Object then
+    TooltipDataProcessor.AddTooltipPostCall(Enum.TooltipDataType.Object, function(tip) pcall(CheckTooltip, tip) end)
+end
+GameTooltip:HookScript("OnShow", function(tip) pcall(CheckTooltip, tip) end)
+local function KnowsMining()
+    for _, p in ipairs(Professions()) do
+        if p.skillLine == 186 then return true end
+    end
+    return false
+end
+
 -- Nearest vendor (any NPC with the vendor flag): somewhere to sell your stuff.
 local function GuideToVendor()
     GuideTo({ name = "Vendor", skillLine = "VENDOR" })
@@ -700,6 +902,9 @@ if Menu and Menu.ModifyMenu then
         root:CreateButton("|TInterface\\Icons\\INV_Letter_15:14:14:0:0|t Mark closest Mailbox", GuideToMailbox)
         root:CreateButton("|TInterface\\Minimap\\Tracking\\Auctioneer:14:14:0:0|t Mark closest Auction House", GuideToAuctionHouse)
         root:CreateButton("|TInterface\\Minimap\\Tracking\\Banker:14:14:0:0|t Mark closest Bank", GuideToBank)
+        if KnowsMining() then
+            root:CreateButton("|TInterface\\Icons\\Trade_Mining:14:14:0:0|t Mark closest Forge (smelting)", GuideToForge)
+        end
         if HAS_WEAPON_SKILLS then
             -- Submenu: one entry per weapon; ones you already know are greyed and marked.
             local sub = root:CreateButton("Mark closest Weapon Master")
@@ -761,7 +966,7 @@ ns:RegisterOption({
     key = "classTrainerMenu",
     type = "toggle",
     label = "\"Mark closest...\" items when right-clicking your portrait",
-    tooltip = "Adds \"Mark closest <your class> Trainer\", \"Mark closest Vendor (to sell)\" (nearest NPC who buys your items, not mount sellers), \"Mark closest Mailbox\", \"Mark closest Auction House\", \"Mark closest Bank\", \"Mark closest Weapon Master\" (with a choice of weapon; only in games that still have weapon skills) and a \"Mark closest Profession Trainer\" submenu listing every profession (ones you haven't learned are greyed, but still work - handy for learning a new one or helping someone else) to the menu you get by right-clicking your own portrait. Each puts a waypoint on the nearest matching NPC (needs QuestieDB). For a profession you know it looks for a trainer who teaches your next rank.\n\nTo help a teammate: \"Mark closest Class Trainer (any class)\" lets you pick any class, and right-clicking a party/raid member's or a targeted player's portrait adds \"Mark closest <their class> Trainer\" (players of your own faction only).\n\nThe class trainer is also a Mark button in the Character tab; the hunter ammo vendor is only there.",
+    tooltip = "Adds \"Mark closest <your class> Trainer\", \"Mark closest Vendor (to sell)\" (nearest NPC who buys your items, not mount sellers), \"Mark closest Mailbox\", \"Mark closest Auction House\", \"Mark closest Bank\", \"Mark closest Forge (smelting)\" (only if you have Mining; prefers a forge in a town of your side; forges QuestieDB doesn't know, e.g. on Zephras Isle, are learned when you smelt at one or mouse over one), \"Mark closest Weapon Master\" (with a choice of weapon; only in games that still have weapon skills) and a \"Mark closest Profession Trainer\" submenu listing every profession (ones you haven't learned are greyed, but still work - handy for learning a new one or helping someone else) to the menu you get by right-clicking your own portrait. Each puts a waypoint on the nearest matching NPC (needs QuestieDB). For a profession you know it looks for a trainer who teaches your next rank.\n\nTo help a teammate: \"Mark closest Class Trainer (any class)\" lets you pick any class, and right-clicking a party/raid member's or a targeted player's portrait adds \"Mark closest <their class> Trainer\" (players of your own faction only).\n\nThe class trainer is also a Mark button in the Character tab; the hunter ammo vendor is only there.",
     default = true,
 })
 
@@ -771,6 +976,7 @@ ns:RegisterCommand("repair", "waypoint to the nearest NPC who repairs gear (anvi
 ns:RegisterCommand("sell", "waypoint to the nearest vendor, to sell your stuff", GuideToVendor)
 ns:RegisterCommand("mail", "waypoint to the nearest mailbox", GuideToMailbox)
 ns:RegisterCommand("bank", "waypoint to the nearest banker", GuideToBank)
+ns:RegisterCommand("forge", "waypoint to the nearest forge (for smelting), preferring one in a town of your side", GuideToForge)
 ns:RegisterCommand("ah","waypoint to the nearest auction house (auctioneer)", GuideToAuctionHouse)
 ns:RegisterCommand("weapon","waypoint to the nearest weapon master; /p13 weapon <weapon> (e.g. daggers, 2h swords) = nearest one who teaches it", function(arg)
     arg = strtrim(arg or ""):lower():gsub("^1h ", "one-handed "):gsub("^2h ", "two-handed ")
