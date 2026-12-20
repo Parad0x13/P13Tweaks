@@ -194,6 +194,111 @@ function ns.TaintScan(trigger)
     return found
 end
 
+-- Second taint scan, for the quest tracker. Error seen 2026-12-20 (v0.35.52): "GetAuraDataByIndex(): Auras
+-- cannot be accessed when secret while tainted by 'P13Tweaks'" from EDIT_MODE_LAYOUTS_UPDATED ->
+-- EditModeManager:InvokeOnAnyEditModeSystemAnchorChanged -> EditModeObjectiveTrackerSystemMixin ->
+-- ObjectiveTrackerFrame:Update -> ScenarioObjectiveTracker:LayoutContents -> ShouldShowMawBuffs (Blizzard_MawBuffs)
+-- -> C_UnitAuras.GetAuraDataByIndex. P13 has no code touching the tracker, so something it wrote is read on
+-- that path. Looks at the tracker frame, its modules (with their blocks), the Maw buffs block, the Edit Mode
+-- manager and its system frames, their mixins and the globals that path reads. Every tainted entry is kept
+-- (any addon). Last 5 scans in P13TweaksDB.taintScanTracker, newest last.
+function ns.TaintScanTracker(trigger)
+    if not issecurevariable then return nil end
+    local found, seen = {}, {}
+    local function Add(line) if not seen[line] then seen[line] = true; found[#found + 1] = line end end
+    local function Check(t, key, label)
+        local ok, secure, by = pcall(issecurevariable, t, key)
+        if ok and not secure then Add(label .. " <- " .. tostring(by)) end
+    end
+    local function Fields(t, label)
+        if type(t) ~= "table" then return end
+        for k in pairs(t) do
+            if type(k) == "string" or type(k) == "number" then Check(t, k, label .. "." .. tostring(k)) end
+        end
+    end
+    for _, g in ipairs({ "ShouldShowMawBuffs", "IsOnGroundFloorInJailersTower", "IsInJailersTower", "C_Scenario",
+        "C_UnitAuras", "InputUtil", "ObjectiveTrackerFrame", "ObjectiveTrackerManager", "ScenarioObjectiveTracker",
+        "QuestObjectiveTracker", "OBJECTIVE_TRACKER_UPDATE_MOVED", "EditModeManagerFrame", "secureexecuterange",
+        "ObjectiveTrackerModuleState", "SmartNavigation", "ipairs", "pairs", "table", "pcall", "C_EditMode",
+        "C_QuestLog", "C_SuperTrack", "C_TaskQuest", "C_ContentTracking", "GetQuestBlockNavAnchor" }) do
+        Check(_G, g, "_G." .. g)
+    end
+    for _, m in ipairs({ "ObjectiveTrackerFrame", "ObjectiveTrackerManager", "ObjectiveTrackerFrameMixin",
+        "ObjectiveTrackerContainerMixin", "ObjectiveTrackerModuleMixin", "ScenarioObjectiveTrackerMixin",
+        "QuestObjectiveTrackerMixin", "EditModeSystemMixin", "EditModeObjectiveTrackerSystemMixin",
+        "EditModeManagerFrame", "EditModeManagerFrameMixin", "MawBuffsContainerMixin", "C_UnitAuras", "C_Scenario",
+        "C_QuestLog", "C_SuperTrack", "InputUtil" }) do
+        Fields(_G[m], m)
+    end
+    local otf = _G.ObjectiveTrackerFrame
+    if type(otf) == "table" then
+        Fields(otf.Header, "ObjectiveTrackerFrame.Header")
+        Fields(otf.modules, "ObjectiveTrackerFrame.modules")
+        if type(otf.topPaddingProviders) == "table" then
+            for p in pairs(otf.topPaddingProviders) do
+                Check(otf.topPaddingProviders, p, "ObjectiveTrackerFrame.topPaddingProviders[" .. tostring(type(p) == "table" and p.GetName and p:GetName() or p) .. "]")
+            end
+        end
+        for i, mod in ipairs(type(otf.modules) == "table" and otf.modules or {}) do
+            local n = "module" .. i .. "(" .. tostring(mod.GetName and mod:GetName() or "?") .. ")"
+            Fields(mod, n)
+            Fields(mod.Header, n .. ".Header")
+            Fields(mod.ContentsFrame, n .. ".ContentsFrame")
+            if type(mod.usedBlocks) == "table" then
+                for tmpl, blocks in pairs(mod.usedBlocks) do
+                    if type(blocks) == "table" then
+                        for key, block in pairs(blocks) do
+                            Fields(block, n .. ".block[" .. tostring(key) .. "]")
+                        end
+                    end
+                end
+            end
+        end
+    end
+    local sot = _G.ScenarioObjectiveTracker
+    if type(sot) == "table" and sot.MawBuffsBlock then
+        Fields(sot.MawBuffsBlock, "ScenarioObjectiveTracker.MawBuffsBlock")
+        Fields(sot.MawBuffsBlock.Container, "ScenarioObjectiveTracker.MawBuffsBlock.Container")
+    end
+    local em = _G.EditModeManagerFrame
+    if type(em) == "table" and type(em.registeredSystemFrames) == "table" then
+        for i, sf in ipairs(em.registeredSystemFrames) do
+            Check(em.registeredSystemFrames, i, "EditModeManagerFrame.registeredSystemFrames[" .. i .. "]")
+            Fields(sf, "system(" .. tostring(sf.GetName and sf:GetName() or i) .. ")")
+        end
+    end
+    -- Any global P13Tweaks wrote.
+    for k in pairs(_G) do
+        if type(k) == "string" then
+            local ok, secure, by = pcall(issecurevariable, _G, k)
+            if ok and not secure and by == ADDON_NAME then Add("_G." .. k .. " <- " .. ADDON_NAME) end
+        end
+    end
+    table.sort(found)
+    while #found > 400 do table.remove(found) end
+    if P13TweaksDB then
+        P13TweaksDB.taintScanTracker = P13TweaksDB.taintScanTracker or {}
+        local list = P13TweaksDB.taintScanTracker
+        list[#list + 1] = { when = date("%Y-%m-%d %H:%M:%S"), version = ns.version, trigger = trigger,
+            combat = InCombatLockdown and InCombatLockdown() or nil, found = found }
+        while #list > 5 do table.remove(list, 1) end
+    end
+    return found
+end
+
+-- Runs by itself 2 s after each Edit Mode layout update (the moment the error happened), and 30 s after
+-- entering the world, so a scan from the session of the error is on disk after the next /reload.
+do
+    local ev = CreateFrame("Frame")
+    ev:RegisterEvent("EDIT_MODE_LAYOUTS_UPDATED")
+    ev:RegisterEvent("PLAYER_ENTERING_WORLD")
+    ev:SetScript("OnEvent", function(_, event)
+        C_Timer.After(event == "PLAYER_ENTERING_WORLD" and 30 or 2, function()
+            pcall(ns.TaintScanTracker, event)
+        end)
+    end)
+end
+
 -- When the game blocks one of our actions ("P13Tweaks has been blocked from an action only available to the
 -- Blizzard UI"), say which function it was and keep the last few in P13TweaksDB.blockedLog (with the call
 -- stack), so it can be read from the SavedVariables file afterwards.
@@ -351,7 +456,9 @@ end
 ns:RegisterCommand("taintscan", "save which game variables an addon changed (for blocked-action reports)", function()
     local found = ns.TaintScan("command")
     if not found then ns:Print("this client has no taint check."); return end
-    ns:Print(("taint scan saved (%d suspect variables). /reload so it's written to disk."):format(#found))
+    local ok2, found2 = pcall(ns.TaintScanTracker, "command")
+    found2 = ok2 and found2 or {}
+    ns:Print(("taint scan saved (%d pet bar + %d quest tracker suspect variables). /reload so it's written to disk."):format(#found, #found2))
 end)
 
 SLASH_P13TWEAKS1 = "/p13"

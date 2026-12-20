@@ -1,5 +1,12 @@
 # P13Tweaks – Handoff (2026-12-08, v0.35.36)
 
+## v0.35.53 (2026-12-20) - Quest-tracker taint error: automatic taint scan. Diagnostic only, NOT tested in game.
+- User pasted (15:18, v0.35.52): "GetAuraDataByIndex(): Auras cannot be accessed when secret while tainted by 'P13Tweaks'", stack EditModeManager OnEvent EDIT_MODE_LAYOUTS_UPDATED -> UpdateLayoutInfo -> InvokeOnAnyEditModeSystemAnchorChanged -> secureexecuterange.
+- Traced in Blizzard source (scratchpad blz/, via tools/casc_named.py): the only system frame on that path that reads auras is EditModeObjectiveTrackerSystemMixin:OnAnyEditModeSystemAnchorChanged -> ObjectiveTrackerFrame:Update(MOVED) -> container/module Update -> ScenarioObjectiveTracker:LayoutContents -> ShouldShowMawBuffs (Blizzard_MawBuffs) -> C_UnitAuras.GetAuraDataByIndex("player",1,"MAW"). Same symptom Questie caused at v0.19.5.
+- Grep: P13 never touches the tracker. Things that can reach it: QuestShare SelectInGame (C_QuestLog.AddQuestWatch + C_SuperTrack.SetSuperTrackedQuestID, on click only), user waypoints + SetSuperTrackedUserWaypoint (Character, LevelPlan, MapDungeonQuests), WorldMapFrame:SetMapID, FollowClick SetAttribute on TargetFrame/PartyFrame (Edit Mode system frames). Not proven.
+- Core.lua `ns.TaintScanTracker(trigger)`: issecurevariable over the tracker frame, its modules + their blocks, MawBuffsBlock, EditModeManagerFrame + every registered system frame, the mixins and globals on that path, and every _G key P13 wrote. Runs 2 s after each EDIT_MODE_LAYOUTS_UPDATED and 30 s after PLAYER_ENTERING_WORLD; `/p13 taintscan` runs both scans. Last 5 in `P13TweaksDB.taintScanTracker`.
+- **Next**: after the error shows again, /reload, then read `taintScanTracker` from the WTF file (the scan right after the error). A "<- P13Tweaks" entry on the tracker / Edit Mode path is the cause.
+
 ## v0.35.52 (2026-12-16) - Zephras Isle probable forges. NOT tested in game.
 - User: "I hear there is one in Shen'dar village". QuestieDB has no subzone names; zone 16593 has two <Blacksmith> NPCs: Aedi Thriceforged 44.88,44.37 (next to Messana Crestwind <Miner>, innkeeper Coriella 43.0,43.2, mage trainer - presumed Shen'dar, unconfirmed) and Daeann Steelwind 65.47,80.28 (next to Halavuul Cragwind <Mining Trainer>).
 - `ProfCap.lua` `ZEPHRAS_FORGES`: both added to the "FORGE" list (sub "by <NPC>, not confirmed"; FORGE_SAFE now keeps `sub`). Learned forges still win when closer. If one of these has no forge, remove it.
