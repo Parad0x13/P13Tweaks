@@ -33,7 +33,7 @@ local function ZeroDiff(L)
     elseif L <= 19 then return 9 elseif L <= 29 then return 11 elseif L <= 39 then return 12 elseif L <= 44 then return 13
     elseif L <= 49 then return 14 elseif L <= 54 then return 15 else return 16 end
 end
-function ns.KillXP(L, M)
+local function FormulaXP(L, M)
     if M <= Gray(L) then return 0 end
     local base = L * 5 + 45
     if M >= L then return base * (1 + 0.05 * math.min(M - L, 4)) end
@@ -48,10 +48,19 @@ end
 -- fight = combat start (or the previous kill of the same fight) to the kill; loss = the larger share of health
 -- or mana the fight cost, per kill, which has to be eaten / drunk back. Both are running averages that follow
 -- the last ~10 kills, so new gear and spells count. No combat log: this client doesn't let addons use it.
+-- Since 0.38.0 (asked for: "is it just level, or mob type?") also:
+--   .d[...].xr / xn  = real XP (without rested bonus) compared to the formula: 1 = the same; xn = kills
+--   .mobs[name]      = the same figures per kind of mob, plus d = its usual level difference, lv = its level,
+--                      passive = true when it doesn't attack first, kind = creature type
+--   .xp["yours:its"] = { n, lowest, highest } real XP, to check the formula with
+--   .gaps            = time between fights, summed over n kills: walk, still (standing: looting, eating);
+--                      rest / loss = standing time beyond looting against the health or mana it had to win back
 ---------------------------------------------------------------------------
 
 local LOOT_S = 3            -- seconds to loot
-local REST_S = 25           -- seconds to eat / drink back from empty to full (estimate)
+local REST_S = 25           -- seconds to eat / drink back from empty to full (until yours is measured)
+local WALK_S = 8            -- seconds to the next mob (until yours is measured)
+local ENOUGH = 5            -- kills of one level or kind before its own figures count
 local READY = 10            -- kills before the measurements are used
 local FIGHT_UP, LOSS_UP = 1.12, 1.25   -- per mob level: longer fights, more lost (guess for levels not measured yet)
 
@@ -60,6 +69,8 @@ local function KillStats()
     if type(P13TweaksDB.killTimes) ~= "table" then P13TweaksDB.killTimes = {} end
     local s = P13TweaksDB.killTimes[key]
     if not s then s = { d = {}, deaths = {} }; P13TweaksDB.killTimes[key] = s end
+    s.mobs, s.xp = s.mobs or {}, s.xp or {}
+    s.gaps = s.gaps or { n = 0, walk = 0, still = 0, rest = 0, loss = 0 }
     return s
 end
 
@@ -89,14 +100,40 @@ local function Expect(d)
     return fight / w, lw > 0 and loss / lw or nil
 end
 
+-- XP for a kill at your level L of a level M mob (name: optional). The formula, corrected by what your kills of that
+-- kind, or else of that level difference, really gave (differences up to 3% are only rounding).
+function ns.KillXP(L, M, name)
+    local xp = FormulaXP(L, M)
+    if xp <= 0 or not P13TweaksDB then return xp end
+    local s = Model().s
+    local b = name and s.mobs[name]
+    if not (b and (b.xn or 0) >= ENOUGH) then b = s.d[math.floor(M - L + 0.5)] end
+    if b and (b.xn or 0) >= ENOUGH and math.abs(b.xr - 1) > 0.03 then xp = xp * b.xr end
+    return xp
+end
+
+-- Seconds a kill costs without the walk to it: the fight, looting, and winning back what it took.
+local function Cost(fight, loss)
+    local g = Model().s.gaps
+    if not loss and g.n >= READY then return fight + math.max(g.still / g.n, LOOT_S) end   -- (health can't be read)
+    local rest = g.loss >= 1 and math.max(5, math.min(60, g.rest / g.loss)) or REST_S
+    return fight + LOOT_S + math.min(loss or 0.3, 1) * rest
+end
+local function WalkSeconds()
+    local g = Model().s.gaps
+    return g.n >= READY and g.walk / g.n or WALK_S
+end
+
 -- Seconds one kill costs at your level L against a level M mob: fight, loot, eating and drinking.
-function ns.KillSeconds(L, M)
+-- name: optional; a kind you've killed often enough goes by its own figures.
+function ns.KillSeconds(L, M, name)
     if not Model().ready then return KILL_SECONDS end
     local d = math.max(-8, math.min(5, M - L))
-    local function At(k)
-        local fight, loss = Expect(k)
-        return fight + LOOT_S + math.min(loss or 0.3, 1) * REST_S
+    local b = name and Model().s.mobs[name]
+    if b and b.n >= ENOUGH then
+        return Cost(b.fight * FIGHT_UP ^ (d - b.d), b.loss and b.loss * LOSS_UP ^ (d - b.d))
     end
+    local function At(k) return Cost(Expect(k)) end
     local lo = math.floor(d)
     local a = At(lo)
     return lo == d and a or a + (At(lo + 1) - a) * (d - lo)
@@ -107,15 +144,17 @@ local function ChosenLevel()
     return ns:Get("levelPlanMobPick") and (tonumber(ns:Get("levelPlanMobAim")) or 1) or nil
 end
 
+local function Deadly(d)   -- mobs d levels above you kill you in more than 1 of 10 fights
+    local s = Model().s
+    local died, b = s.deaths[d] or 0, s.d[d]
+    return died > 0 and died / (died + (b and b.n or 0)) > 0.1
+end
+
 -- How many levels above you mobs may be when it's automatic: 1 to begin with; 2 and 3 once your kills say you
 -- can take them (little lost, or the level below it done 5 times without trouble); less after dying to them.
 local function AutoReach()
     local m = Model()
     if not m.ready then return 1 end
-    local function Deadly(d)
-        local died, b = m.s.deaths[d] or 0, m.s.d[d]
-        return died > 0 and died / (died + (b and b.n or 0)) > 0.1
-    end
     local reach = 0
     for d = 1, 3 do
         local _, loss = Expect(d)
@@ -139,8 +178,11 @@ end
 
 local IsSecret = issecretvalue or function() return false end
 local seen = {}          -- mob name -> its level when last targeted (false: elite, rare...)
+local npcId = {}         -- mob name -> its NPC number
+local about = {}         -- mob name -> { passive, kind } from the first time it was targeted
 local lastTarget
-local fight              -- { start, last, ended, n, level, hp, mp, diffs }
+local fight              -- { start, last, ended, n, level, hp, mp, diffs, lost }
+local gap                -- time since the last fight: { f = that fight, start, last, walk, still, ticker }
 local castAt             -- when your last cast with a cast time began: an opener starts before combat does
 
 local function LookAtTarget()
@@ -150,6 +192,13 @@ local function LookAtTarget()
     if UnitIsPlayer("target") then return end
     seen[name] = kind == "normal" and level > 0 and level or false
     lastTarget = name
+    local guid = UnitGUID("target")
+    if guid and not IsSecret(guid) then npcId[name] = tonumber((select(6, strsplit("-", guid)))) end
+    if not about[name] then
+        local react, creature = UnitReaction("target", "player"), UnitCreatureType("target")
+        if IsSecret(react) or IsSecret(creature) or not react then return end
+        about[name] = { passive = react >= 4, kind = creature }   -- 4 = neutral (yellow name)
+    end
 end
 
 local function Share(now, max)
@@ -165,8 +214,151 @@ end
 local function Alone() return not IsInGroup() and not IsInInstance() end
 local function Average(old, n, new) return old and old + (new - old) * math.max(1 / n, 0.1) or new end
 
--- Called by KillsToLevel for every kill that gives XP.
-function ns.NoteKill(mob)
+-- Between fights: is the time spent walking, or standing (looting, eating, drinking)? Thrown away when it's not
+-- plain grinding: mounted, in town, in a group, dead, talking to someone, or longer than 2 minutes.
+local function DropGap()
+    if gap then gap.ticker:Cancel(); gap = nil end
+end
+local function StartGap(f)
+    DropGap()
+    local now = GetTime()
+    local g = { f = f, start = now, last = now, walk = 0, still = 0 }
+    gap = g
+    g.ticker = C_Timer.NewTicker(0.25, function()
+        local t = GetTime()
+        local dt = t - g.last
+        g.last = t
+        local speed = GetUnitSpeed("player")
+        if IsSecret(speed) or type(speed) ~= "number" or t - g.start > 120 or IsMounted() or IsResting()
+            or UnitOnTaxi("player") or UnitIsDeadOrGhost("player") or not Alone() then
+            DropGap()
+        elseif speed > 0 then g.walk = g.walk + dt
+        else g.still = g.still + dt end
+    end)
+end
+-- The next fight began (at `start`; an opener's cast time belongs to that fight): the gap counts for the last one.
+local function UseGap(start)
+    local g = gap
+    DropGap()
+    if not g then return end
+    local f = g.f
+    if f.n == 0 or #f.diffs == 0 or UnitLevel("player") ~= f.level then return end
+    local still = math.max(0, g.still - (GetTime() - start))
+    local t = KillStats().gaps
+    t.n, t.walk, t.still = t.n + f.n, t.walk + g.walk, t.still + still
+    if f.lost then
+        t.rest, t.loss = t.rest + math.max(0, still - LOOT_S * f.n), t.loss + f.lost
+    end
+    if t.n > 100 then for k, v in pairs(t) do t[k] = v / 2 end end   -- older ones count less and less
+    model = nil
+end
+
+-- Fast respawns ("hyperspawns") -------------------------------------------
+-- Two sources: respawns seen happening (Farm/Witness.lua, per kind of mob), and places where you killed more mobs
+-- than have spawn points there. With N points and K kills in T seconds each point gave at most 1 + T/respawn mobs,
+-- so respawn <= N x T / (K - N). Moving to another copy of the zone (layer) can refill a place once, hence K must be
+-- well over 2N. Other players' kills only make it look slower. Places are kept for all your characters:
+--   P13TweaksDB.hotspots = { { cont, wx, wy, map, x, y, zone, names, ids = { [npc] = true }, points, kills, secs, respawn, at } }
+
+local FAST_S = 120          -- a respawn this quick counts as fast
+local SPOT_R = 100          -- yards around the first kill that are one place
+local WANDER = 40           -- mobs killed there may belong to points this much further out
+local VISIT_GAP = 300       -- this long without a kill there: a new visit
+local SEEN_ENOUGH = 3       -- respawns seen before a kind's own time counts
+local CLASSIC_RESPAWN = 300 -- for kinds not measured, until enough others are
+
+local visit                 -- { cont, wx, wy, map, x, y, start, last, kills, ids, names, points, told }
+
+local function SpawnPoints(id, cont, wx, wy, radius)   -- QuestieDB's points of this NPC near a place
+    local lib = _G.LibQuestieDB
+    if not (lib and lib.Npc and lib.Npc.Get) then return end
+    local ok, spawns = pcall(lib.Npc.Get, id, "spawns")
+    if not ok or type(spawns) ~= "table" then return end
+    local areaMap, n = ns.LoadAreaMap and ns.LoadAreaMap() or {}, 0
+    for zone, pts in pairs(spawns) do
+        local map = areaMap[zone]
+        if map and map ~= 0 and type(pts) == "table" then
+            for _, pt in ipairs(pts) do
+                if pt[1] and pt[2] and pt[1] >= 0 and pt[2] >= 0 then
+                    local c, w = C_Map.GetWorldPosFromMapPos(map, CreateVector2D(pt[1] / 100, pt[2] / 100))
+                    if c == cont and w and (w.x - wx) ^ 2 + (w.y - wy) ^ 2 <= radius * radius then n = n + 1 end
+                end
+            end
+        end
+    end
+    return n
+end
+
+local function SaveHotspot(v, respawn)
+    local list = P13TweaksDB.hotspots or {}
+    P13TweaksDB.hotspots = list
+    local h
+    for _, o in ipairs(list) do
+        if o.cont == v.cont and (o.wx - v.wx) ^ 2 + (o.wy - v.wy) ^ 2 <= SPOT_R * SPOT_R then h = o; break end
+    end
+    local isNew = not h
+    if h and h.kills - h.points > v.kills - v.points then return end   -- an earlier visit says more
+    if not h then h = {}; list[#list + 1] = h end
+    local names = {}
+    for name in pairs(v.names) do names[#names + 1] = name end
+    table.sort(names)
+    h.cont, h.wx, h.wy, h.map, h.x, h.y = v.cont, v.wx, v.wy, v.map, v.x, v.y
+    local info = C_Map.GetMapInfo(v.map)
+    h.zone, h.names, h.ids = info and info.name or "?", table.concat(names, ", "), v.ids
+    h.points, h.kills, h.secs, h.respawn, h.at = v.points, v.kills, v.last - v.start, respawn, time()
+    if isNew then
+        ns:Print(("Fast respawns here: %s come back within about %d seconds. The leveling plan will count on that."):format(h.names, respawn))
+    end
+end
+
+local function NoteSpot(mob)
+    local id = npcId[mob]
+    if not id or ns:Get("levelPlanRespawn") == false then return end
+    local map = C_Map.GetBestMapForUnit("player")
+    local pos = map and C_Map.GetPlayerMapPosition(map, "player")
+    if not pos then return end
+    local x, y = pos:GetXY()
+    if IsSecret(x) or IsSecret(y) then return end
+    local cont, w = C_Map.GetWorldPosFromMapPos(map, CreateVector2D(x, y))
+    if not (cont and w) then return end
+    local now, v = GetTime(), visit
+    if not v or v.cont ~= cont or now - v.last > VISIT_GAP or (v.wx - w.x) ^ 2 + (v.wy - w.y) ^ 2 > SPOT_R * SPOT_R then
+        v = { cont = cont, wx = w.x, wy = w.y, map = map, x = x * 100, y = y * 100, start = now, kills = 0,
+              ids = {}, names = {}, points = 0 }
+        visit = v
+    end
+    if v.ids[id] == nil then
+        local n = SpawnPoints(id, cont, v.wx, v.wy, SPOT_R + WANDER)
+        v.ids[id] = n ~= nil and n > 0   -- false: its points aren't known, so its kills say nothing
+        if v.ids[id] then v.points = v.points + n end
+    end
+    v.last = now
+    if not v.ids[id] then return end
+    v.kills, v.names[mob] = v.kills + 1, true
+    if v.kills >= 2 * v.points + 5 then
+        local respawn = v.points * (now - v.start) / (v.kills - v.points)
+        if respawn <= FAST_S then SaveHotspot(v, respawn) end
+    end
+end
+
+-- The respawn seconds of a kind of mob if it was seen often enough, else nil.
+local function SeenRespawn(id)
+    local est = ns.RespawnEstimate and ns.RespawnEstimate(tostring(id))
+    return est and est.n >= SEEN_ENOUGH and est.median or nil
+end
+-- For kinds not measured: the middle one of those that are.
+local function TypicalRespawn()
+    local list = {}
+    for id in pairs(ns.DB and ns.DB.respawns or {}) do
+        local r = SeenRespawn(id)
+        if r then list[#list + 1] = r end
+    end
+    table.sort(list)
+    return #list >= 10 and list[math.ceil(#list / 2)] or CLASSIC_RESPAWN
+end
+
+-- Called by KillsToLevel for every kill that gives XP (xp: without the rested bonus).
+function ns.NoteKill(mob, xp)
     local f, now = fight, GetTime()
     if not f or (f.ended and now - f.ended > 1.5) then return end
     local stop = f.ended or now
@@ -174,6 +366,7 @@ function ns.NoteKill(mob)
     f.last, f.n = stop, f.n + 1
     local level = mob and seen[mob]
     if not level or not Alone() or secs > 180 then return end   -- (3 minutes: away from the keyboard)
+    pcall(NoteSpot, mob)
     local d = math.max(-8, math.min(5, level - f.level))
     local was = Model().ready
     local s = KillStats()
@@ -182,8 +375,31 @@ function ns.NoteKill(mob)
     b.n = b.n + 1
     b.fight = Average(b.fight, b.n, math.max(secs, 0))
     f.diffs[#f.diffs + 1] = b
+    local m = s.mobs[mob] or { n = 0, ln = 0 }
+    s.mobs[mob] = m
+    m.n, m.lv = m.n + 1, level
+    m.fight, m.d = Average(m.fight, m.n, math.max(secs, 0)), Average(m.d, m.n, d)
+    if about[mob] then m.passive, m.kind = about[mob].passive, about[mob].kind end
+    f.diffs[#f.diffs + 1] = m
+    -- Real XP: only when it's sure which mob it was (the first of the fight, and your target).
+    local should = FormulaXP(f.level, level)
+    if xp and f.n == 1 and mob == lastTarget then
+        local key = f.level .. ":" .. level
+        local r = s.xp[key]
+        if r then r[1], r[2], r[3] = r[1] + 1, math.min(r[2], xp), math.max(r[3], xp)
+        else s.xp[key] = { 1, xp, xp } end
+        if should > 0 then
+            for _, e in ipairs({ b, m }) do
+                e.xn = (e.xn or 0) + 1
+                e.xr = Average(e.xr, e.xn, xp / should)
+            end
+        end
+    end
     model = nil
-    if not was and Model().ready and ns.KillTimesReady then ns.KillTimesReady() end
+    if not was and Model().ready then
+        if ns.KillTimesReady then ns.KillTimesReady() end
+        ns.TellFastest()
+    end
 end
 
 -- A moment after combat: what the fight cost, shared over its kills.
@@ -195,7 +411,8 @@ local function CloseFight(f)
     if hp and f.hp then lost = f.hp - hp end
     if mp and f.mp then lost = math.max(lost or 0, f.mp - mp) end
     if not lost then return end
-    lost = math.max(lost, 0) / f.n
+    f.lost = math.max(lost, 0)
+    lost = f.lost / f.n
     for _, b in ipairs(f.diffs) do
         b.ln = b.ln + 1
         b.loss = Average(b.loss, b.ln, lost)
@@ -208,10 +425,22 @@ for _, e in ipairs({ "PLAYER_REGEN_DISABLED", "PLAYER_REGEN_ENABLED", "PLAYER_TA
     rec:RegisterEvent(e)
 end
 rec:RegisterUnitEvent("UNIT_SPELLCAST_START", "player")
+rec:RegisterEvent("PLAYER_LEVEL_UP")
+-- Doing something else than grinding: the time since the last fight says nothing.
+local BUSY = {}
+for _, e in ipairs({ "MERCHANT_SHOW", "GOSSIP_SHOW", "QUEST_DETAIL", "QUEST_PROGRESS", "QUEST_COMPLETE", "MAIL_SHOW",
+    "TRAINER_SHOW", "BANKFRAME_OPENED", "TAXIMAP_OPENED", "AUCTION_HOUSE_SHOW", "PLAYER_ENTERING_WORLD" }) do
+    BUSY[e] = pcall(rec.RegisterEvent, rec, e)
+end
 rec:SetScript("OnEvent", function(_, event)
     if not P13TweaksDB then return end
+    if ns:Get("levelPlanMeasure") == false then fight = nil; DropGap(); return end
     local now = GetTime()
-    if event == "PLAYER_TARGET_CHANGED" then
+    if BUSY[event] then
+        DropGap()
+    elseif event == "PLAYER_LEVEL_UP" then
+        C_Timer.After(4, function() ns.TellFastest() end)   -- (after the game's own level-up lines)
+    elseif event == "PLAYER_TARGET_CHANGED" then
         pcall(LookAtTarget)
     elseif event == "UNIT_SPELLCAST_START" then
         if not InCombatLockdown() then castAt = now end
@@ -221,10 +450,12 @@ rec:SetScript("OnEvent", function(_, event)
         fight = { start = castAt and now - castAt < 5 and castAt or now, n = 0, level = UnitLevel("player"), diffs = {},
                   hp = ok and hp or nil, mp = ok and mp or nil }
         castAt = nil
+        pcall(UseGap, fight.start)
     elseif event == "PLAYER_REGEN_ENABLED" then
         local f = fight
         if not f then return end
         f.ended = now
+        StartGap(f)
         C_Timer.After(1.2, function() pcall(CloseFight, f) end)   -- (the kill's XP message can come just after)
     elseif event == "PLAYER_DEAD" then
         local level = fight and not fight.ended and lastTarget and seen[lastTarget]
@@ -239,30 +470,124 @@ end)
 -- How many kills have been measured, and whether that's enough to plan with (for the plan's menu).
 function ns.KillTimesCount() local m = Model(); return m.n, READY end
 
-ns:RegisterCommand("killspeed", "how fast you kill mobs of each level, and which gives the most XP per minute", function()
-    local m, L = Model(), UnitLevel("player")
-    if m.n == 0 then ns:Print("No kills measured yet. Kill some mobs on your own (not in a group or dungeon) and try again."); return end
-    local best, bestRate
-    for d = -5, 5 do
-        local b = m.s.d[d]
-        if b and ns.KillXP(L, L + d) > 0 then
-            local secs = b.fight + LOOT_S + math.min(b.loss or 0.3, 1) * REST_S + 8   -- 8: walking to the next one
-            local rate = ns.KillXP(L, L + d) / secs * 60
-            if b.n >= 5 and (not bestRate or rate > bestRate) then best, bestRate = d, rate end
-            ns:Print(("Level %d (%+d): %d kills, %.0f s a fight, %s, about %d XP a minute%s"):format(L + d, d, b.n, b.fight,
-                b.loss and ("%d%% health or mana lost"):format(b.loss * 100 + 0.5) or "loss unknown", rate,
-                m.s.deaths[d] and (", died " .. m.s.deaths[d] .. "x") or ""))
+-- What the measurements say at your level now. Two lists, most XP a minute first (walking and resting included):
+-- levels { d, b, rate } and kinds { name, b, rate }. Those that give no XP any more are left out.
+local function Ranking()
+    local s, L = Model().s, UnitLevel("player")
+    local walk, levels, kinds = WalkSeconds(), {}, {}
+    for d, b in pairs(s.d) do
+        local xp = ns.KillXP(L, L + d)
+        if xp > 0 then levels[#levels + 1] = { d = d, b = b, rate = xp / (Cost(b.fight, b.loss) + walk) * 60 } end
+    end
+    for name, b in pairs(s.mobs) do
+        local d = b.lv - L
+        local xp = ns.KillXP(L, b.lv, name)
+        if xp > 0 then
+            local secs = Cost(b.fight * FIGHT_UP ^ (d - b.d), b.loss and b.loss * LOSS_UP ^ (d - b.d)) + walk
+            kinds[#kinds + 1] = { name = name, d = d, b = b, rate = xp / secs * 60 }
         end
     end
-    if best then ns:Print(("Best so far: level %d mobs."):format(L + best)) end
-    if not m.ready then ns:Print(("The plan starts using this after %d kills (%d so far)."):format(READY, m.n)) end
+    local function Faster(a, b) return a.rate > b.rate end
+    table.sort(levels, Faster)
+    table.sort(kinds, Faster)
+    return levels, kinds
+end
+local function First(list)   -- the best one measured often enough that doesn't keep killing you
+    for _, e in ipairs(list) do if e.b.n >= ENOUGH and not Deadly(e.d) then return e end end
+end
+
+-- One line in chat, by itself: once there are enough kills, and at every level.
+function ns.TellFastest()
+    if ns:Get("levelPlanMeasure") == false or not Model().ready then return end
+    local L = UnitLevel("player")
+    local levels, kinds = Ranking()
+    local level, kind = First(levels), First(kinds)
+    if not level then return end
+    ns:Print(("Fastest XP from mobs for you so far: level %d mobs, about %d XP a minute%s. (/p13 killspeed for more)"):format(L + level.d,
+        level.rate, kind and ("; best kind: %s (level %d), about %d"):format(kind.name, kind.b.lv, kind.rate) or ""))
+end
+
+ns:RegisterCommand("killspeed", "which mobs give you the most XP per minute, by level and by kind", function()
+    local m, L = Model(), UnitLevel("player")
+    if m.n == 0 then ns:Print("No kills measured yet. Kill some mobs on your own (not in a group or dungeon) and try again."); return end
+    local lines = {}
+    local function Say(text, ...)
+        lines[#lines + 1] = select("#", ...) > 0 and text:format(...) or text
+        ns:Print(lines[#lines])
+    end
+    local function Figures(b)
+        return ("%d kill%s, %.0f s a fight, %s"):format(b.n, b.n == 1 and "" or "s", b.fight,
+            b.loss and ("%d%% health or mana lost"):format(b.loss * 100 + 0.5) or "loss unknown")
+    end
+    local levels, kinds = Ranking()
+    Say("By level, most XP a minute first:")
+    for _, e in ipairs(levels) do
+        Say("  Level %d (%+d): about %d XP a minute (%s%s)", L + e.d, e.d, e.rate, Figures(e.b),
+            m.s.deaths[e.d] and (", died " .. m.s.deaths[e.d] .. "x") or "")
+    end
+    Say("By kind of mob (top 5):")
+    for i = 1, math.min(5, #kinds) do
+        local e = kinds[i]
+        Say("  %s (level %d%s): about %d XP a minute (%s)", e.name, e.b.lv, e.b.passive and ", passive" or "", e.rate, Figures(e.b))
+    end
+    -- Passive against aggressive, each kind counted by its kills
+    local sum = { [true] = { 0, 0 }, [false] = { 0, 0 } }
+    for _, e in ipairs(kinds) do
+        local t = sum[e.b.passive]
+        if t then t[1], t[2] = t[1] + e.b.n, t[2] + e.b.n * e.rate end
+    end
+    if sum[true][1] >= ENOUGH and sum[false][1] >= ENOUGH then
+        Say("Passive mobs: about %d XP a minute. Aggressive: about %d.", sum[true][2] / sum[true][1], sum[false][2] / sum[false][1])
+    end
+    -- Does the kind of mob change the XP itself?
+    local checked, odd = 0, {}
+    for name, b in pairs(m.s.mobs) do
+        if (b.xn or 0) >= 3 then
+            checked = checked + 1
+            if math.abs(b.xr - 1) > 0.03 then odd[#odd + 1] = ("%s %+d%%"):format(name, (b.xr - 1) * 100) end
+        end
+    end
+    if checked > 0 then
+        table.sort(odd)
+        Say(#odd == 0 and "XP per kill: all %d kinds checked gave what their level says, whatever their type."
+            or "XP per kill: of %d kinds checked, these differ from what their level says: " .. table.concat(odd, ", "):gsub("%%", "%%%%"), checked)
+    end
+    local spots = {}
+    for _, h in ipairs(P13TweaksDB.hotspots or {}) do spots[#spots + 1] = h end
+    table.sort(spots, function(a, b) return a.respawn < b.respawn end)
+    if #spots > 0 then Say("Fast respawn places found (top 5 of %d):", #spots) end
+    for i = 1, math.min(5, #spots) do
+        local h = spots[i]
+        Say("  %s %.0f, %.0f: %s, back within about %d s (%d kills from %d spawn points)", h.zone, h.x, h.y, h.names, h.respawn, h.kills, h.points)
+    end
+    if not m.ready then Say("The plan starts using this after %d kills (%d so far).", READY, m.n) end
+    P13TweaksDB.killspeedDebug = lines   -- written to disk by a /reload
 end)
+
+ns:RegisterOption({
+    key = "levelPlanMeasure", type = "toggle", default = true,
+    label = "Find the fastest mobs to level on",
+    tooltip = "Works by itself while you play. When you're on your own it times your fights and the walking and resting between them, "
+        .. "and notes the XP you really get, for each level and each kind of mob. The leveling plan uses it, and a "
+        .. "line in chat tells you the fastest mobs so far each time you level up.\n\n/p13 killspeed shows everything measured.",
+})
+
+ns:RegisterOption({
+    key = "levelPlanRespawn", type = "toggle", default = true,
+    label = "Leveling plan: use fast respawn places",
+    tooltip = "Finds places where mobs come back quickly, by itself: from respawns you've seen, and when you kill more mobs "
+        .. "in one place than have spawn points there. The mobs-only plan then prefers places that won't run out of mobs, "
+        .. "and marks steps with \"fast respawns\".\n\nNeeds \"Find the fastest mobs to level on\" for finding new places. "
+        .. "/p13 killspeed lists the ones found.",
+    onChange = function() if ns.KillTimesReady then ns.KillTimesReady() end end,
+})
 
 ---------------------------------------------------------------------------
 -- Mob cache: every hostile non-elite spawn on one continent in a level band, in world yards
 ---------------------------------------------------------------------------
 
-local cache      -- { cont, lo, hi, spawns = { {wx, wy, map, x, y, minL, maxL, name}, ... } }
+-- (respawn = seconds, nil when not used; fast = measured to be quick. Set by SetRespawns for every plan.)
+local cache      -- { cont, lo, hi, spawns = { {wx, wy, map, x, y, minL, maxL, name, id, respawn =, fast =}, ... } }
 local job        -- running coroutine
 local waiting = {}
 
@@ -304,7 +629,7 @@ local function BuildCache(cont, lo, hi)
                                     local c, w = C_Map.GetWorldPosFromMapPos(map, CreateVector2D(x / 100, y / 100))
                                     if c == cont and w then
                                         local s = out.spawns
-                                        s[#s + 1] = { w.x, w.y, map, x, y, minL, maxL, name or "?" }
+                                        s[#s + 1] = { w.x, w.y, map, x, y, minL, maxL, name or "?", id }
                                     end
                                 end
                             end
@@ -327,6 +652,31 @@ function ns.MobLevelText(lo, hi)
     return lo == hi and ("level %d"):format(lo) or ("level %d-%d"):format(lo, hi)
 end
 
+-- How quickly each spawn comes back: a fast place you found, else its kind's seen respawns, else the usual time.
+local function SetRespawns()
+    local on = ns:Get("levelPlanRespawn") ~= false
+    local usual, kinds = on and TypicalRespawn(), {}
+    local spots = {}
+    for _, h in ipairs(on and P13TweaksDB.hotspots or {}) do
+        if h.cont == cache.cont then spots[#spots + 1] = h end
+    end
+    for i, s in ipairs(cache.spawns) do
+        if i % 3000 == 0 then coroutine.yield() end
+        s.respawn, s.fast = nil, nil
+        if on then
+            local id = s[9]
+            if kinds[id] == nil then kinds[id] = SeenRespawn(id) or false end
+            local r = kinds[id] or nil
+            for _, h in ipairs(spots) do
+                if h.ids[id] and (s[1] - h.wx) ^ 2 + (s[2] - h.wy) ^ 2 <= (SPOT_R + WANDER) ^ 2 then
+                    r = math.min(r or h.respawn, h.respawn)
+                end
+            end
+            s.respawn, s.fast = r or usual, r ~= nil and r <= FAST_S
+        end
+    end
+end
+
 -- Best spot for level L from (wx, wy) counting only mobs of levels lo to hi: returns the spot and the
 -- seconds it takes.
 local function BestSpotIn(L, wx, wy, need, rested, lo, hi)
@@ -335,14 +685,18 @@ local function BestSpotIn(L, wx, wy, need, rested, lo, hi)
         local minL, maxL = s[6], s[7]
         if maxL <= hi and minL >= lo then
             local M = (minL + maxL) / 2
-            local xp = ns.KillXP(L, M)
+            local xp = ns.KillXP(L, M, s[8])
             if xp > 0 then
                 local key = math.floor(s[1] / CELL) .. ":" .. math.floor(s[2] / CELL)
                 local c = cells[key]
-                secsFor[M] = secsFor[M] or ns.KillSeconds(L, M)
-                if not c then c = { n = 0, xp = 0, secs = 0, wx = 0, wy = 0, maps = {}, names = {}, levels = {} }; cells[key] = c end
+                local byLevel = secsFor[s[8]]
+                if not byLevel then byLevel = {}; secsFor[s[8]] = byLevel end
+                byLevel[M] = byLevel[M] or ns.KillSeconds(L, M, s[8])
+                if not c then c = { n = 0, xp = 0, secs = 0, supply = 0, fast = 0, wx = 0, wy = 0, maps = {}, names = {}, levels = {} }; cells[key] = c end
                 c.n, c.xp, c.wx, c.wy = c.n + 1, c.xp + xp, c.wx + s[1], c.wy + s[2]
-                c.secs = c.secs + secsFor[M]
+                c.secs = c.secs + byLevel[M]
+                if s.respawn then c.supply = c.supply + 1 / s.respawn end   -- mobs coming back per second
+                if s.fast then c.fast = c.fast + 1 end
                 local m = c.maps[s[3]]
                 if not m then m = { n = 0, x = 0, y = 0 }; c.maps[s[3]] = m end
                 m.n, m.x, m.y = m.n + 1, m.x + s[4], m.y + s[5]
@@ -361,7 +715,10 @@ local function BestSpotIn(L, wx, wy, need, rested, lo, hi)
             local bonus = math.min(rested, need / 2)          -- rested XP doubles kill XP until it's used up
             local kills = math.ceil((need - bonus) / perKill)
             local walk = math.sqrt((cx - wx) ^ 2 + (cy - wy) ^ 2) / RUN_SPEED
-            local t = walk + kills * (c.secs / c.n + (CELL / math.sqrt(c.n)) / RUN_SPEED)
+            local work = kills * (c.secs / c.n + (CELL / math.sqrt(c.n)) / RUN_SPEED)
+            -- the ones standing there first, then no faster than they come back
+            if c.supply > 0 then work = math.max(work, (kills - c.n) / c.supply) end
+            local t = walk + work
             if not bestT or t < bestT then
                 best, bestT = { cell = c, wx = cx, wy = cy, kills = kills, bonus = bonus }, t
             end
@@ -416,7 +773,11 @@ end
 -- args: { level, xp (into that level), rested, cont, wx, wy, goal }
 -- Returns steps in LevelPlanData's format, or nil + reason.
 local function Plan(a)
+    SetRespawns()
     local steps = {}
+    local function Title(run, to)
+        return ("Level %d to %d%s"):format(run.from, to, run.fast and " (fast respawns)" or "")
+    end
     local L, x, rested, wx, wy = a.level, a.xp or 0, a.rested or 0, a.wx, a.wy
     local run   -- the step being extended while consecutive levels use the same spot
     local minutes = 0
@@ -436,11 +797,11 @@ local function Plan(a)
         if same then
             run.task.level = L + 1
             run.kills = run.kills + spot.kills
-            run.step.title = ("Level %d to %d"):format(run.from, L + 1)
+            run.step.title = Title(run, L + 1)
         else
-            run = { from = L, map = map, at = at, kills = spot.kills }
+            run = { from = L, map = map, at = at, kills = spot.kills, fast = spot.cell.fast * 2 >= spot.cell.n }
             run.task = { kind = "level", level = L + 1, map = map, at = at, names = names, mobs = mobs }
-            run.step = { title = ("Level %d to %d"):format(L, L + 1), tasks = { run.task } }
+            run.step = { title = Title(run, L + 1), tasks = { run.task } }
             steps[#steps + 1] = run.step
         end
         run.task.kills = run.kills   -- the window writes the line from mobs and this (TaskText)

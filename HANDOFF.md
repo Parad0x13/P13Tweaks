@@ -1,4 +1,21 @@
-# P13Tweaks – Handoff (2026-12-29, v0.37.0)
+# P13Tweaks – Handoff (2026-12-29, v0.39.0)
+
+## v0.39.0 (2026-12-29) - Mobs-only plan uses fast respawns ("hyperspawns"). Simulated offline only, NOT tested in game.
+- User asked to plan around hyperspawns, then said yes to automatic detection.
+- Source 1: respawns already witnessed by `Farm/Witness.lua` (`ns.RespawnEstimate`), from 3 per kind on. The WTF file had 154 over 50 kinds; most kinds with 3+ sit around 65-90 s. Biased short: you have to be standing there to see one.
+- Source 2, `NoteSpot` (LevelPlanGrind.lua): kills within 100 yd of a visit's first kill against QuestieDB's points (140 yd). Respawn <= N x T / (K - N), only once K >= 2N + 5 (one layer change can refill a place once; GUIDs are scrambled so layers can't be told apart). <= 120 s is saved in `P13TweaksDB.hotspots`, for all characters.
+- `BestSpotIn`: a spot takes at least (kills - points) / supply, supply = sum of 1/respawn. Kinds not measured get the middle measured time (10+ kinds), else 300 s. Steps where at least half the spawns are measured fast get "(fast respawns)" in the title.
+- Option `levelPlanRespawn` (default on). `/p13 killspeed` lists the places. Quest planner unchanged.
+- Replans on /reload, level-up, the 10th measured kill, or "Recalculate from here"; a newly found place waits for the next of those.
+- Known gaps, told to the user: mobs-only looks at one continent; no elites, dungeons or groups; straight-line walking; can't see crowded spots.
+- **Next**: user grinds one spot solo for 10-15 min (style: mobs only), `/p13 killspeed`, `/reload`. Then read `killTimes`, `hotspots` and `killspeedDebug` from the WTF file. When this was written it had no `killTimes` yet (last saved by v0.36.0).
+
+## v0.38.0 (2026-12-29) - Finds the fastest mobs to level on, by itself. Simulated offline only, NOT tested in game.
+- User: test XP against mob level with nothing to enable; is it only the level difference or also mob type; why not just passive mobs, or the best kill-to-downtime.
+- `LevelPlanGrind.lua`, on top of the v0.37.0 recorder: per kind of mob (`killTimes[char].mobs`), real XP without rested bonus against the formula (`xr`/`xn`, raw in `.xp["yours:its"]`), and real time between fights (`.gaps`: walking/standing by GetUnitSpeed every 0.25 s; dropped when mounted, resting area, grouped, dead, at an NPC, or over 2 min).
+- `ns.KillXP(L, M, name)` and `ns.KillSeconds(L, M, name)` use a kind's own figures from 5 kills on; the mobs-only planner passes names, the quest planner doesn't. Measured rest time replaces the 25 s estimate. The planner's walk between mobs still comes from spawn density.
+- `ns.TellFastest`: one chat line after 10 kills and at each level-up. `/p13 killspeed`: by level, top 5 kinds, passive against aggressive, XP check; also saved in `P13TweaksDB.killspeedDebug`. Option `levelPlanMeasure` (default on).
+- To check in game: GetUnitSpeed / UnitReaction / UnitCreatureType not secret; the rested text really is "(+N ..." and part of the total. A kind with odd XP also shifts its level's average.
 
 ## v0.37.0 (2026-12-29) - Leveling plan: mob level from measured kill times, or a slider. NOT tested in game.
 - User: recommended mobs are no threat, wants a level slider, or better: record how long kills take and calculate from that. (An earlier recorder of whole play was removed 2026-12-04; this one only times fights, at the user's own ask.)

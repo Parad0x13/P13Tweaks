@@ -16,7 +16,7 @@ local LAYOUT = {
     -- (its "Reminders" options moved to the Misc tab in 0.35.2)
     { name = "Character", icon = "Interface\\Icons\\ClassIcon_" .. (select(2, UnitClass("player")) or "Warrior"), page = "character", sections = {} },
     { name = "Progression", icon = "Interface\\Icons\\INV_Misc_PocketWatch_01", page = "levelLog", sections = {
-        { "Leveling plan", { "levelPlan", "levelPlanWaypoint", "levelPlanMobPick", "levelPlanMobLevels", "levelPlanTarget", "levelPlanProfQuests", "levelPlanAbandon", "levelSnapshotButton" } },
+        { "Leveling plan", { "levelPlan", "levelPlanWaypoint", "levelPlanMeasure", "levelPlanRespawn", "levelPlanMobPick", "levelPlanMobLevels", "levelPlanTarget", "levelPlanProfQuests", "levelPlanAbandon", "levelSnapshotButton" } },
     } },
     { name = "Map", icon = "Interface\\Icons\\INV_Misc_Map_01", sections = {
         { "Zooming", { "mapSheetZoom", "mapSheet", "mapSheetFull", "mapSeamless", "mapExtraZoomIn", "mapRemember" } },
