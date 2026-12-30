@@ -282,6 +282,7 @@ end
 
 local function OnKillXP(xp, mob)
     if not (xp and xp > 0) then return end
+    if ns.NoteKill then pcall(ns.NoteKill, mob) end   -- how long it took (LevelPlanGrind.lua)
     -- Guarded: a problem with the tally must never stop the kills-to-level number.
     local ok, line = pcall(CountKill, mob)
     if ok then RefreshWindow() end

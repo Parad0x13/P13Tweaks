@@ -236,7 +236,7 @@ end
 local CROSSING_S = 240      -- seconds: waiting for the zeppelin / boat and the ride
 local HEARTH_S = 15         -- seconds: casting the hearthstone and the loading screen
 local HEARTH_ITEM = 6948
-local KILL_EVERY_S = 28     -- grinding: a kill every ~28 s, walking included (as LevelPlanGrind reckons)
+local KILL_WALK_S = 8       -- grinding: seconds from one mob to the next, on top of the kill itself
 local HANDIN_DETOUR = 600   -- yards: a finished quest is handed in on the way to the dock if it adds at most this
 local EARLY_NEAR = 80       -- yards: a later step's hand-in this close to the current step is shown in it once finished
 -- Staying put wins unless the other continent is clearly quicker: its time (trip, hand-ins on the way and the
@@ -352,7 +352,7 @@ local function SecondsToGoal(minutes, endState, goal)
     if endState and endState.level < goal then
         local left = TotalXP(goal, 0) - TotalXP(endState.level, endState.xp)
         local perKill = ns.KillXP and ns.KillXP(endState.level, endState.level) or (endState.level * 5 + 45)
-        s = s + left / math.max(perKill, 1) * KILL_EVERY_S
+        s = s + left / math.max(perKill, 1) * ((ns.KillSeconds and ns.KillSeconds(endState.level, endState.level) or 20) + KILL_WALK_S)
     end
     return s
 end
@@ -538,9 +538,12 @@ if f.SetBackdrop then
     f:SetBackdropBorderColor(1, 0.82, 0, 0.9)
 end
 f:Hide()
-f:SetScript("OnDragStart", function(self) self:StartMoving() end)
+-- (the title's drag runs these two directly, so what a drag needs is in them, not in hooks)
+f:SetScript("OnDragStart", function(self) self.dragging = true; self.PlaceTargets(); self:StartMoving() end)
 f:SetScript("OnDragStop", function(self)
     self:StopMovingOrSizing()
+    self.dragging = nil
+    self.PlaceTargets()
     local point, _, relPoint, x, y = self:GetPoint()
     P13TweaksDB.levelPlanPos = { point, relPoint, x, y }
 end)
@@ -628,16 +631,191 @@ local function Line(i)
     return lines[i]
 end
 
+---------------------------------------------------------------------------
+-- Targeting the mobs to kill: click their line, or press the "P13 Target" macro
+-- Addon code can't target; only a real click or key press through the game's secure code can. So each mob line
+-- gets an invisible secure button on top of it that runs /targetexact (the nearest mob with that name), and the
+-- macro is an ordinary one in your macro list whose text is rewritten as the plan moves on.
+-- The buttons are NOT children of (or anchored to) the window: that would make the window itself protected and
+-- it couldn't change in combat. They're placed by screen position, hidden in combat (the macro still works).
+---------------------------------------------------------------------------
+
+local TARGET_MACRO, MACRO_MAX = "P13 Target", 255
+local macroNames = {}   -- what the macro looks for now, in order
+
+-- The names a task's mobs go by (nil: nothing to kill).
+local function MobNames(t)
+    if t.mobNames then return t.mobNames end
+    if t.kind == "level" and t.mobs then
+        local out = {}
+        for i, m in ipairs(t.mobs) do out[i] = m.name end
+        return out
+    end
+end
+
+-- One /targetexact per name, as many as fit. [noharm][dead] = only when you don't have a living enemy
+-- targeted yet, so pressing it over and over never takes you off the one you're fighting, and a corpse
+-- doesn't get in the way. `click`: you picked this mob, so the first name is always looked for.
+local function TargetText(names, click)
+    local body = ""
+    for i, name in ipairs(names) do
+        local line = "/targetexact " .. ((click and i == 1) and "" or "[noharm][dead]") .. name
+        if body ~= "" then line = "\n" .. line end
+        if #body + #line > MACRO_MAX then break end
+        body = body .. line
+    end
+    return body
+end
+
+local function MacroIndex()
+    local i = GetMacroIndexByName and GetMacroIndexByName(TARGET_MACRO) or 0
+    return i > 0 and i or nil
+end
+local function Skipped(name)
+    local skip = Me().targetSkip
+    return skip and skip[name] or false
+end
+
+-- Points the macro at the mobs of `step` that aren't done yet: each line's main mob first, then the others
+-- that drop the same item. Left alone in combat (can't change then), while the macro window is open (it would
+-- write its own copy back), and on steps with nothing to kill.
+local function UpdateMacro(step)
+    if not step or not ns:Get("levelPlanTarget") then return end
+    local names, seen, any = {}, {}, false
+    for rank = 1, 8 do
+        for _, t in ipairs(step.tasks) do
+            local list = not TaskDone(t) and MobNames(t)
+            local name = list and list[rank]
+            if name then
+                any = true
+                if not seen[name] and not Skipped(name) then seen[name] = true; names[#names + 1] = name end
+            end
+        end
+    end
+    if not any then return end
+    macroNames = names
+    local index = MacroIndex()
+    if not index or InCombatLockdown() or (MacroFrame and MacroFrame:IsShown()) then return end
+    local body = #names > 0 and TargetText(names) or "# every mob is left out"
+    if GetMacroBody(index) ~= body then EditMacro(index, TARGET_MACRO, nil, body) end
+end
+
+-- Makes the macro if there isn't one yet and puts it on the mouse, ready to drop on an action bar.
+local function TakeMacro()
+    if InCombatLockdown() then ns:Print("The target macro can't be made in combat - try again after it."); return end
+    if not ns:Get("levelPlanTarget") then ns:Print("Turn on \"Leveling plan: target the mobs to kill\" in /p13 first."); return end
+    if MacroFrame and MacroFrame:IsShown() then ns:Print("Close the macro window first, then try again."); return end
+    local index = MacroIndex()
+    if not index then
+        local body = #macroNames > 0 and TargetText(macroNames) or "/targetenemy [noharm][dead]"
+        -- this character's own macros, or the account's when those are full
+        if not pcall(CreateMacro, TARGET_MACRO, "Ability_Hunter_SniperShot", body, true) or not MacroIndex() then
+            pcall(CreateMacro, TARGET_MACRO, "Ability_Hunter_SniperShot", body, false)
+        end
+        index = MacroIndex()
+        if not index then ns:Print("Couldn't make the target macro - your macro list may be full."); return end
+    end
+    PickupMacro(index)
+    ns:Print("The \"" .. TARGET_MACRO .. "\" macro is on your mouse: click an action bar slot to put it there. It follows the plan by itself.")
+end
+
+local targets = {}   -- the secure buttons, one per mob line on show
+local function TargetButton(i)
+    if targets[i] then return targets[i] end
+    local b = CreateFrame("Button", nil, UIParent, "SecureActionButtonTemplate")
+    b:SetAttribute("type1", "macro")
+    b:SetAttribute("useOnKeyDown", false)
+    b:RegisterForClicks("LeftButtonUp", "RightButtonUp")
+    b:SetScript("PostClick", function(self, button)
+        local l = self.row
+        if not (l and l.names) then return end
+        if button == "RightButton" then
+            if not MacroIndex() then return end
+            local me = Me()
+            me.targetSkip = me.targetSkip or {}
+            local off = not Skipped(l.names[1]) or nil
+            for _, name in ipairs(l.names) do me.targetSkip[name] = off end
+            Update(true)
+        elseif not l.mobRow and l.task and l.task.at then
+            SetWaypoint(l.task.map, l.task.at, true)   -- as clicking any other line does
+        end
+    end)
+    b:SetScript("OnEnter", function(self)
+        local l = self.row
+        if not (l and l.names) then return end
+        l:LockHighlight()
+        GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+        GameTooltip:SetText(l.names[1], 1, 1, 1)
+        GameTooltip:AddLine("Click: target the nearest one" .. ((not l.mobRow and l.task and l.task.at) and ", and set the waypoint" or ""), 0.8, 0.8, 0.8)
+        if MacroIndex() then
+            GameTooltip:AddLine(Skipped(l.names[1]) and "Right-click: put it back in the target macro"
+                or "Right-click: leave it out of the target macro", 0.8, 0.8, 0.8)
+        end
+        GameTooltip:Show()
+    end)
+    b:SetScript("OnLeave", function(self)
+        if self.row then self.row:UnlockHighlight() end
+        GameTooltip:Hide()
+    end)
+    targets[i] = b
+    return b
+end
+
+local function HideTargets(from)
+    for i = from or 1, #targets do targets[i]:Hide() end
+end
+
+-- Lays the secure buttons over the mob lines as they stand on the screen now.
+local function PlaceTargets()
+    if InCombatLockdown() then return end
+    local n = 0
+    if f:IsVisible() and not f.dragging and ns:Get("levelPlanTarget") then
+        for _, l in ipairs(lines) do
+            local x, y = l:GetLeft(), l:GetBottom()
+            if l:IsShown() and l.names and x and y then
+                n = n + 1
+                local b = TargetButton(n)
+                local s = l:GetEffectiveScale() / UIParent:GetEffectiveScale()
+                b.row = l
+                b:SetAttribute("macrotext1", TargetText(l.names, true))
+                b:ClearAllPoints()
+                b:SetPoint("BOTTOMLEFT", UIParent, "BOTTOMLEFT", x * s, y * s)
+                b:SetSize(l:GetWidth() * s, l:GetHeight() * s)
+                b:SetFrameStrata(f:GetFrameStrata())
+                b:SetFrameLevel(f:GetFrameLevel() + 10)
+                b:Show()
+            end
+        end
+    end
+    HideTargets(n + 1)
+end
+f:HookScript("OnShow", PlaceTargets)
+f:HookScript("OnHide", PlaceTargets)
+f.PlaceTargets = PlaceTargets   -- for the drag scripts above
+
 -- sameQuest: the line above is about the same quest, so its name isn't repeated
+-- Returns the line; for several kinds of mob also a list of theirs, to go under it ({ name, text }).
 local function TaskText(t, isCurrent, sameQuest)
     local q = t.name and (GOLD .. t.name .. R) or ""
     local s
-    if t.kind == "level" and t.perKill and t.perKill > 0 and t.names and isCurrent and UnitLevel("player") < t.level then
-        -- the step you're on: count the kills from your real XP now (the plan's count was a guess made
-        -- when it was worked out; quests may have given more or less since). Rested XP doubles kill XP.
-        local left = TotalXP(t.level, 0) - TotalXP(UnitLevel("player"), UnitXP("player"))
-        local rested = math.min(GetXPExhaustion and GetXPExhaustion() or 0, left / 2)
-        return ("Kill %s around here (about %d kills)"):format(t.names, math.max(1, math.ceil((left - rested) / t.perKill)))
+    local showLv = ns:Get("levelPlanMobLevels")   -- the level of the mobs to kill, after their name
+    if t.kind == "level" and t.names and t.kills then
+        local kills = t.kills
+        if t.perKill and t.perKill > 0 and isCurrent and UnitLevel("player") < t.level then
+            -- the step you're on: count the kills from your real XP now (the plan's count was a guess made
+            -- when it was worked out; quests may have given more or less since). Rested XP doubles kill XP.
+            local left = TotalXP(t.level, 0) - TotalXP(UnitLevel("player"), UnitXP("player"))
+            local rested = math.min(GetXPExhaustion and GetXPExhaustion() or 0, left / 2)
+            kills = math.max(1, math.ceil((left - rested) / t.perKill))
+        end
+        local mobs = {}
+        for i, m in ipairs(t.mobs or {}) do
+            mobs[i] = { name = m.name, text = m.name .. (showLv and m.lvText and (" (" .. m.lvText .. ")") or "") }
+        end
+        if #mobs > 1 then   -- several kinds of mob: one under the other, any mix of them counts
+            return ("Kill about %d of these around here:"):format(kills), mobs
+        end
+        return ("Kill %s around here (about %d kills)"):format(mobs[1] and mobs[1].text or t.names, kills)
     end
     if t.kind == "accept" and t.item and not OnQuest(t.q) and not QuestDone(t.q) and HaveItem(t.item) then
         -- the quest starts from an item and it's in your bags now: say exactly what to do
@@ -645,6 +823,7 @@ local function TaskText(t, isCurrent, sameQuest)
     end
     if t.text and t.kind == "complete" and t.name then
         s = sameQuest and t.text or (q .. ": " .. t.text)   -- which quest it's for
+        if showLv and t.lvText then s = s .. " (" .. t.lvText .. ")" end
     elseif t.text then
         s = t.text
     elseif t.kind == "accept" then
@@ -690,7 +869,8 @@ nextB:SetScript("OnClick", function() viewIndex = (viewIndex or lastCurrent or 1
 -- Shows a message instead of a checklist.
 local function ShowMessage(text)
     stepTitle:SetText(text)
-    for _, l in ipairs(lines) do l:Hide(); l.task = nil end
+    for _, l in ipairs(lines) do l:Hide(); l.task, l.names = nil, nil end
+    PlaceTargets()
     prev:SetEnabled(false)
     nextB:SetEnabled(false)
     f:SetHeight(30 + stepTitle:GetStringHeight() + 10)
@@ -925,6 +1105,7 @@ Update = function(browsing)
             C_Timer.After(0, Update)
         end
     end
+    UpdateMacro(steps[current])
     if current ~= lastCurrent then viewIndex = nil; lastCurrent = current end   -- moved on: follow it
     if not browsing and viewIndex == current then viewIndex = nil end
     local shown = math.min(math.max(viewIndex or current, 1), math.max(#steps, 1))
@@ -988,32 +1169,40 @@ Update = function(browsing)
     local target
     local n = 0
     local prevTask
-    for _, t in ipairs(list) do
-      do
-        local done = TaskDone(t)
-        local optional = IsOptional(t)
+    -- names: the mobs a click on this line targets; mobRow: one mob's own line under "Kill about N of these"
+    local function Put(t, text, grey, names, mobRow)
         n = n + 1
         local l = Line(n)
-        l.task = t
-        local sameQuest = prevTask and prevTask.kind == "complete" and t.kind == "complete" and prevTask.q == t.q
-        prevTask = t
-        l.text:SetText((done and (CHECK .. " " .. GREY) or "  - ") .. TaskText(t, shown == current, sameQuest) .. (done and R or ""))
-        -- drop-dependent lines look like any other: they're part of the plan, they just can't hold it up
-        -- ...except the optional "finish what you started" leftovers, which are grey: extra, not the plan
-        if done or t.leftover then l.text:SetTextColor(0.6, 0.6, 0.6) else l.text:SetTextColor(1, 1, 1) end
+        l.task, l.names, l.mobRow = t, names, mobRow
+        if names and Skipped(names[1]) then text = text .. GREY .. "  (not in macro)" .. R end
+        l.text:SetText(text)
+        if grey then l.text:SetTextColor(0.6, 0.6, 0.6) else l.text:SetTextColor(1, 1, 1) end
         local h = l.text:GetStringHeight() + 3
         l:SetSize(WIDTH - 20, h)
         l:ClearAllPoints()
         l:SetPoint("TOPLEFT", 10, y)
         l:Show()
         y = y - h
+    end
+    for _, t in ipairs(list) do
+        local done = TaskDone(t)
+        local optional = IsOptional(t)
+        local sameQuest = prevTask and prevTask.kind == "complete" and t.kind == "complete" and prevTask.q == t.q
+        prevTask = t
+        local text, mobs = TaskText(t, shown == current, sameQuest)
+        -- drop-dependent lines look like any other: they're part of the plan, they just can't hold it up
+        -- ...except the optional "finish what you started" leftovers, which are grey: extra, not the plan
+        local grey = done or t.leftover
+        Put(t, (done and (CHECK .. " " .. GREY) or "  - ") .. text .. (done and R or ""), grey,
+            not done and not mobs and MobNames(t) or nil)
+        for _, m in ipairs(mobs or {}) do Put(t, "      - " .. m.text, grey, not done and { m.name } or nil, true) end
         -- the waypoint goes to the first thing not done yet (a required one before optional ones)
         if not done and t.at and (not target or (IsOptional(target) and not optional)) then target = t end
-      end
     end
-    for i = n + 1, #lines do lines[i]:Hide(); lines[i].task = nil end
+    for i = n + 1, #lines do lines[i]:Hide(); lines[i].task, lines[i].names = nil, nil end
     f:SetHeight(-y + 10)
     f:Show()
+    PlaceTargets()
     if shown == current and target then SetWaypoint(target.map, target.at) end
 end
 ns.UpdateLevelPlan = function() Update() end
@@ -1039,7 +1228,9 @@ ns.LevelPlanDump = function()
         for _, step in ipairs(list or {}) do
             local s = { title = Plain(step.title), expect = step.expect, milestone = step.milestone, done = StepDone(step) or nil, lines = {} }
             for _, t in ipairs(step.tasks) do
-                local line = Plain(TaskText(t))
+                local text, mobs = TaskText(t)
+                local line = Plain(text)
+                for i, m in ipairs(mobs or {}) do line = line .. (i > 1 and ", " or " ") .. m.text end
                 if t.at then line = line .. (" @ %s %.1f,%.1f"):format(tostring(t.map), t.at[1], t.at[2]) end
                 if t.q then line = line .. " [q" .. t.q .. "]" end
                 if TaskDone(t) then line = "(done) " .. line end
@@ -1104,8 +1295,19 @@ headerBtn:SetScript("OnClick", function(self)
             end
             root:CreateCheckbox("Include profession quests", function() return ns:Get("levelPlanProfQuests") end,
                 function() ns:Set("levelPlanProfQuests", not ns:Get("levelPlanProfQuests")) end)
+            local pick = root:CreateButton("Level of mobs to kill")
+            local n, need = 0, 0
+            if ns.KillTimesCount then n, need = ns.KillTimesCount() end
+            pick:CreateRadio(n >= need and "Automatic - from how fast you kill" or ("Automatic - measuring your kills (%d of %d)"):format(n, need),
+                function() return not ns:Get("levelPlanMobPick") end, function() ns:Set("levelPlanMobPick", false) end)
+            for a = 4, -2, -1 do
+                pick:CreateRadio(a == 0 and "Around your level" or ("Around %d level%s %s you"):format(math.abs(a), math.abs(a) == 1 and "" or "s", a > 0 and "above" or "below"),
+                    function() return ns:Get("levelPlanMobPick") and ns:Get("levelPlanMobAim") == a end,
+                    function() P13TweaksDB.levelPlanMobAim = a; ns:Set("levelPlanMobPick", true) end)
+            end
             root:CreateDivider()
             root:CreateButton("Recalculate from here", Recalculate)
+            if ns:Get("levelPlanTarget") then root:CreateButton("Get the target macro for your action bar", TakeMacro) end
         end)
     else
         -- no menu API: cycle the style, which is the more common change
@@ -1119,11 +1321,15 @@ end)
 
 local ev = CreateFrame("Frame")
 for _, e in ipairs({ "PLAYER_ENTERING_WORLD", "QUEST_ACCEPTED", "QUEST_TURNED_IN", "QUEST_REMOVED", "QUEST_LOG_UPDATE",
-    "PLAYER_LEVEL_UP", "BAG_UPDATE_DELAYED" }) do
+    "PLAYER_LEVEL_UP", "BAG_UPDATE_DELAYED", "PLAYER_REGEN_DISABLED", "PLAYER_REGEN_ENABLED", "UI_SCALE_CHANGED",
+    "DISPLAY_SIZE_CHANGED" }) do
     pcall(ev.RegisterEvent, ev, e)
 end
 ev:SetScript("OnEvent", function(_, event, arg1)
     if not P13TweaksDB then return end
+    -- combat is starting (this comes just before secure buttons lock): the lines can move in combat and the
+    -- buttons over them can't, so they go; the update after combat puts them back and catches the macro up
+    if event == "PLAYER_REGEN_DISABLED" then HideTargets(); return end
     if event == "PLAYER_ENTERING_WORLD" then Place() end
     if (event == "QUEST_ACCEPTED" or event == "QUEST_REMOVED") and type(arg1) == "number" and arg1 > 0 then
         quest.recheck = quest.recheck or {}
@@ -1156,6 +1362,51 @@ ns:RegisterOption({
     tooltip = "Puts the game's map waypoint (and the arrow on your screen) on the next quest giver, hand-in or area in the plan, "
         .. "moving it as you tick things off. Off: clicking a line in the plan still sets one.",
 })
+
+-- Your kills have now been timed often enough to plan with: work the mobs-only plan out again, once.
+ns.KillTimesReady = function()
+    if (Me().style or "quests") == "mobs" then grind.key = nil; Queue() end
+end
+
+local mobPickTimer = 0   -- dragging the slider changes it several times: replan once it rests
+ns:RegisterOption({
+    key = "levelPlanMobPick", type = "toggleSlider", default = false,
+    label = "Leveling plan: choose the level of mobs to kill",
+    before = "Leveling plan: I choose the mobs' level, compared to mine",
+    numberKey = "levelPlanMobAim", numberDefault = 1, min = -2, max = 4, step = 1, format = "%+d",
+    tooltip = "Off: the plan works it out. It times your fights when you're on your own (how long they take, how much "
+        .. "health or mana they cost) and picks the mobs that give you the most XP for the time. It starts with mobs up to 1 level "
+        .. "above you and goes higher when your fights go well.\n\nOn: it looks for mobs around the level you set (0 = yours), "
+        .. "and lower ones only when there's no good spot with those.\n\nQuests: mobs well above the level you set are "
+        .. "left out, but easy ones aren't, since the quest itself gives most of the XP.\n\n/p13 killspeed shows what has been measured.",
+    onChange = function()
+        mobPickTimer = mobPickTimer + 1
+        local mine = mobPickTimer
+        C_Timer.After(0.5, function()
+            if mine == mobPickTimer then grind.key, quest.key, away.key = nil, nil, nil; Update() end
+        end)
+    end,
+})
+
+ns:RegisterOption({
+    key = "levelPlanMobLevels", type = "toggle", default = true,
+    label = "Leveling plan: show the level of mobs to kill",
+    tooltip = "Puts the level (or level range) after the name of each mob the plan tells you to kill, "
+        .. "e.g. \"Kill 10 Young Wolf (level 1-2)\".",
+    onChange = function() Update() end,
+})
+
+ns:RegisterOption({
+    key = "levelPlanTarget", type = "toggle", default = true,
+    label = "Leveling plan: target the mobs to kill",
+    tooltip = "Click a mob's line in the plan window (out of combat) to target the nearest one.\n\n"
+        .. "There's also a macro for your action bar: click the plan's title and choose \"Get the target macro\" (or type "
+        .. "/p13 target). Press it as often as you like: it targets a mob the current step wants, and never takes you off "
+        .. "a living enemy. It follows the plan by itself. Right-click a mob's line to leave that mob out of it.",
+    onChange = function() Update() end,
+})
+
+ns:RegisterCommand("target", "put the leveling plan's target macro on your mouse, to drop on an action bar", TakeMacro)
 
 ns:RegisterOption({
     key = "levelPlanProfQuests", type = "toggle", default = false,

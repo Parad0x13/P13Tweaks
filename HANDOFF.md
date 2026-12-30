@@ -1,4 +1,28 @@
-# P13Tweaks – Handoff (2026-12-08, v0.35.36)
+# P13Tweaks – Handoff (2026-12-29, v0.37.0)
+
+## v0.37.0 (2026-12-29) - Leveling plan: mob level from measured kill times, or a slider. NOT tested in game.
+- User: recommended mobs are no threat, wants a level slider, or better: record how long kills take and calculate from that. (An earlier recorder of whole play was removed 2026-12-04; this one only times fights, at the user's own ask.)
+- `LevelPlanGrind.lua`: recorder (PLAYER_REGEN_*, target level, KillsToLevel's XP message -> `ns.NoteKill`; no CLEU). `P13TweaksDB.killTimes[char].d[levelDiff] = { n, fight, loss, ln }`, `.deaths[levelDiff]`; solo, outdoors, normal mobs. Used from 10 kills on.
+- `ns.KillSeconds(L, M)` = fight + 3 s loot + loss x 25 s rest (estimates: LOOT_S, REST_S; FIGHT_UP 1.12 / LOSS_UP 1.25 per level for levels not measured). Replaces the flat 20 s in the mob and quest planners. The quest bar against grinding (`GrindS`) never gets faster than the old 20 s: quests stay first.
+- `BestSpot` now tries every "only mobs from level X up" and keeps the best XP for the time. Automatic reach: +1, then +2/+3 when fights go well (`AutoReach`), less after deaths.
+- Slider `levelPlanMobPick` / `levelPlanMobAim` (-2..+4), also in the plan's title menu ("Level of mobs to kill"). `/p13 killspeed` prints the measurements.
+- To check in game: whether own health/mana and UnitLevel("target") are readable (not secret) at PLAYER_REGEN_DISABLED; if not, `loss` stays nil. Read `killTimes` from the WTF file.
+
+## v0.36.0 (2026-12-29) - Leveling plan: click a mob to target it + "P13 Target" macro. NOT tested in game.
+- User: click the enemies in the plan to target the nearest, better: a generated macro to spam from the hotbar.
+- `LevelPlan.lua`: secure buttons (`targets`, parent UIParent, placed by screen position so the plan window doesn't become protected) lie over each mob line; left-click = `/targetexact <name>` (quest lines also set the waypoint as before), right-click = leave the mob out of the macro (`Me().targetSkip`). Hidden on PLAYER_REGEN_DISABLED, placed again by the Update after combat.
+- Macro "P13 Target": made only when asked (title menu "Get the target macro...", `/p13 target`), put on the cursor with PickupMacro. `UpdateMacro` rewrites it (EditMacro, out of combat, macro window closed) with the current step's unfinished mobs: `/targetexact [noharm][dead]Name` lines, max 255 characters (~5 names). Order = plan order, not distance across kinds (macros can't compare distances).
+- Several kinds of mob are now real separate rows. Quest tasks carry `mobNames` (named mob first, then the other droppers). Option `levelPlanTarget` (default on).
+- Checked in Blizzard's source: TARGET_EXACT -> `TargetUnit(name, true)`; SecureActionButton `useOnKeyDown`.
+- Open question to user: "Shen'dorei Windwell" (NPC 271929, no factionID, 1500+ spawns in 16 zones) is listed as a mob by the mobs-only planner; probably a world object. Offered to skip NPCs without a faction, no answer yet.
+
+## v0.35.55 (2026-12-29) - Leveling plan: each mob on its own line. NOT tested in game.
+- User (Desktop\link.png, 0.35.54 working in game for a mobs-only step): the listed enemies can be their own line items. With 2-3 kinds of mob, `TaskText` now writes "Kill about N of these around here:" and one indented line per mob; one mob stays on one line. The task's `namesLv` became `mobs` = { { name, lvText } }.
+
+## v0.35.54 (2026-12-29) - Leveling plan: level of the mobs to kill.
+- User: kill lines should mention the level / level range of the mobs. Now "Kill 10 Young Wolf (level 1-2)", "Get 8 X from Y (level 5-6)", and each name in a mobs-only line has its own.
+- `ns.MobLevelText(lo, hi)` (LevelPlanGrind.lua) from QuestieDB min/maxLevel. Tasks carry `lvText` (quests) / `mobs` + `kills` (mobs only); `text` stays without levels and `TaskText` (LevelPlan.lua) adds them, so the toggle `levelPlanMobLevels` (default on) needs no replan.
+- For item drops the level is that of the one mob named in the line, not of every mob that drops it.
 
 ## v0.35.53 (2026-12-20) - Quest-tracker taint error: automatic taint scan. Diagnostic only, NOT tested in game.
 - User pasted (15:18, v0.35.52): "GetAuraDataByIndex(): Auras cannot be accessed when secret while tainted by 'P13Tweaks'", stack EditModeManager OnEvent EDIT_MODE_LAYOUTS_UPDATED -> UpdateLayoutInfo -> InvokeOnAnyEditModeSystemAnchorChanged -> secureexecuterange.

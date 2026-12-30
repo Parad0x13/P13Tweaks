@@ -20,6 +20,14 @@ local DANGER = 3            -- mobs this many levels above you (elites count +3)
 -- Young Crocolisk Skins at 19 (crocs 21-22, average 21.5) right outside Menethil, which the player was
 -- already killing, and sent the plan to Redridge instead. Now the same limit as DANGER.
 local TOO_HARD = 3
+-- Both limits follow the mob level you chose in /p13, if you did (LevelPlanGrind.lua).
+local function TooHardBy() return ns.MobLimit and ns.MobLimit(TOO_HARD) or TOO_HARD end
+local function DangerBy() return math.max(DANGER, TooHardBy()) end
+-- Seconds for one kill: measured from your own fights once there are enough (LevelPlanGrind.lua).
+local function KillS(L, M) return ns.KillSeconds and ns.KillSeconds(L, M) or KILL_S end
+-- What grinding is reckoned at when quests are held against it: never faster than the old fixed time, so
+-- killing quickly doesn't turn a quest plan into a grind (mobs are the last resort).
+local function GrindS(L) return math.max(KillS(L, L), KILL_S) + 8 end
 local NEAR_START, NEAR_AREA, NEAR_END = 250, 450, 300   -- batch: how close quests must be to the anchor
 local HANDIN_NEAR = 150     -- yards: things this close (taking, handing in, objectives) are done before setting off
 local SAME_SPOT = 30        -- yards: an objective this close to the last person you talked to stays in their step
@@ -209,6 +217,7 @@ local function NpcInfo(lib, id, cont)
             local flags = G(lib.Npc, id, "npcFlags")
             local minL, maxL = G(lib.Npc, id, "minLevel") or 1, G(lib.Npc, id, "maxLevel") or 1
             e = { pt = pt, n = n, name = G(lib.Npc, id, "name") or "?", minL = minL, maxL = maxL,
+                  lvText = ns.MobLevelText(G(lib.Npc, id, "minLevel"), G(lib.Npc, id, "maxLevel")),
                   M = (minL + maxL) / 2, elite = rank == 1 or rank == 2 or rank == 3, boss = rank == 3,
                   friendly = OwnFaction(friendly) or (flags or 0) ~= 0 }
         end
@@ -377,7 +386,8 @@ end
 -- Builds the model of one quest for this character on this continent, or nil if it can't be planned.
 -- model = { id, name, req, ql, xp, pre1, preG, ex, maxL, start (point) / startName, item (starts from an
 --           item: itemID) , finish / finishName, areas = { area, ... }, next, danger }
--- area  = { pt, kind = "kill"|"pick"|"go", n, M, maxM, elite, mobs = { npcID = true }, what, desc }
+-- area  = { pt, kind = "kill"|"pick"|"go", n, M, maxM, elite, mobs = { npcID = true }, what, desc,
+--           lvText (kill: the named mob's level, "level 5-6"; desc ends with that mob's name) }
 local function BuildModel(lib, q, cont, who, xpdb, inLog)
     local name = G(lib.Quest, q, "name")
     if not name then return nil, "not in QuestieDB" end
@@ -441,7 +451,8 @@ local function BuildModel(lib, q, cont, who, xpdb, inLog)
         else
             local count = CountFor(text, n.name)
             m.areas[#m.areas + 1] = { pt = (Near(lib.Npc, o[1], n.pt)), kind = "kill", n = count, M = n.M, maxM = n.maxL,
-                elite = n.elite, boss = n.boss, mobs = { [o[1]] = true }, what = n.name, desc = ("Kill %d %s"):format(count, n.name) }
+                elite = n.elite, boss = n.boss, mobs = { [o[1]] = true }, what = n.name, desc = ("Kill %d %s"):format(count, n.name),
+                lvText = n.lvText, mobNames = { n.name } }
         end
     end
     local usedObj = {}
@@ -469,9 +480,15 @@ local function BuildModel(lib, q, cont, who, xpdb, inLog)
         if best then
             local rate = (DropRate(o[1], best.id) or 60) / 100
             local kills = math.max(need, math.ceil(need / math.max(rate, 0.05)))
+            local names, seen = { best.info.name }, { [best.info.name] = true }   -- the named mob, then the others that drop it
+            for _, npc in ipairs(G(lib.Item, o[1], "npcDrops") or {}) do
+                local n = mobs[npc] and NpcInfo(lib, npc, cont)
+                if n and not seen[n.name] then seen[n.name] = true; names[#names + 1] = n.name end
+            end
             m.areas[#m.areas + 1] = { pt = best.pt, kind = "kill", n = kills, M = best.info.M, maxM = best.info.maxL,
                 elite = best.info.elite, boss = best.info.boss, mobs = mobs, what = itemName, item = o[1], need = need,
-                desc = ("Get %d %s from %s"):format(need, itemName, best.info.name) }
+                desc = ("Get %d %s from %s"):format(need, itemName, best.info.name), lvText = best.info.lvText,
+                mobNames = names }
         else
             local ob, obId
             for _, oid in ipairs(G(lib.Item, o[1], "objectDrops") or {}) do
@@ -659,7 +676,7 @@ local function Plan(a)
     -- mobs to kill that are too much for you right now (a boss, more than TOO_HARD levels up, an elite above you)
     local function TooHard(m)
         for _, ar in ipairs(m.areas) do
-            if ar.kind == "kill" and (ar.boss or ar.M > st.L + TOO_HARD or (ar.elite and ar.maxM > st.L)) then return true end
+            if ar.kind == "kill" and (ar.boss or ar.M > st.L + TooHardBy() or (ar.elite and ar.maxM > st.L)) then return true end
         end
         return false
     end
@@ -674,7 +691,7 @@ local function Plan(a)
             if not any then return false end
         end
         for _, p in ipairs(m.preG or {}) do if not Done(p) then return false end end
-        if m.danger > st.L + DANGER then return false end
+        if m.danger > st.L + DangerBy() then return false end
         return not TooHard(m)
     end
     -- The same checks as Available, saying which one fails (for the snapshot's diagnostics).
@@ -691,9 +708,9 @@ local function Plan(a)
             if not any then return "needs quest " .. table.concat(m.pre1, "/") end
         end
         for _, p in ipairs(m.preG or {}) do if not Done(p) then return "needs quest " .. p end end
-        if m.danger > st.L + DANGER then return ("danger: level %d mobs near its places"):format(m.danger) end
+        if m.danger > st.L + DangerBy() then return ("danger: level %d mobs near its places"):format(m.danger) end
         for _, ar in ipairs(m.areas) do
-            if ar.kind == "kill" and (ar.boss or ar.M > st.L + TOO_HARD or (ar.elite and ar.maxM > st.L)) then
+            if ar.kind == "kill" and (ar.boss or ar.M > st.L + TooHardBy() or (ar.elite and ar.maxM > st.L)) then
                 return ("too hard: %s (level %s%s%s)"):format(ar.what or "?", tostring(ar.M), ar.elite and ", elite" or "", ar.boss and ", boss" or "")
             end
         end
@@ -735,7 +752,7 @@ local function Plan(a)
         if m.start and not m.inLog then t = t + Dist(p, m.start) / RUN + TALK_S; p = m.start end
         for _, ar in ipairs(m.areas) do
             t = t + Dist(p, ar.pt) / RUN; p = ar.pt
-            if ar.kind == "kill" then t = t + ar.n * KILL_S; xp = xp + ar.n * KillXP(L, ar)
+            if ar.kind == "kill" then t = t + ar.n * KillS(L, ar.M); xp = xp + ar.n * KillXP(L, ar)
             elseif ar.kind == "pick" then t = t + ar.n * PICK_S
             else t = t + TALK_S end
         end
@@ -817,7 +834,7 @@ local function Plan(a)
                     local have = killed[key] or 0
                     local extra = math.max(0, ar.n - have)
                     killed[key] = math.max(have, ar.n)
-                    t = t + extra * KILL_S
+                    t = t + extra * KillS(L, ar.M)
                     for _ = 1, extra do Gain(KillXP(L, ar)) end
                 elseif ar.kind == "pick" then
                     t = t + ar.n * PICK_S
@@ -828,7 +845,7 @@ local function Plan(a)
                     -- one line per objective (its own place, count and tick); `what` = the item / mob / object
                     -- name, matched against the game's objective text to tell when this one is done
                     tasks[#tasks + 1] = { kind = "complete", q = m.id, name = m.name, map = w[3], at = { w[4], w[5] },
-                        text = ar.desc, what = ar.what, expL = L }
+                        text = ar.desc, lvText = ar.lvText, mobNames = ar.mobNames, what = ar.what, expL = L }
                     -- quests that start from something these mobs drop: a "right-click it" hint
                     if ar.kind == "kill" then
                         for _, im in ipairs(itemStarts) do
@@ -856,7 +873,7 @@ local function Plan(a)
                     -- What this hand-in unlocks right here (the same NPC, or someone beside them): take it now,
                     -- while you're standing there, rather than in a later batch after walking off somewhere -
                     -- if it's worth doing at all (at least the questing bar). Its objectives are planned later.
-                    local bar = QUEST_FIRST * 0.6 * (ns.KillXP and ns.KillXP(L, L) or (5 * L + 45)) / (KILL_S + 8)
+                    local bar = QUEST_FIRST * 0.6 * (ns.KillXP and ns.KillXP(L, L) or (5 * L + 45)) / GrindS(L)
                     for q2 in pairs(unlocks[m.id] or {}) do
                         local m2 = models[q2]
                         if m2 and m2.start and m2.req <= L and Dist(m2.start, w) < HANDIN_NEAR and Available(m2) then
@@ -913,7 +930,7 @@ local function Plan(a)
     -- Picks the next batch of quests (nil: nothing beats grinding).
     local function ChooseBatch()
         local L = st.L
-        local grindRate = QUEST_FIRST * 0.6 * (ns.KillXP and ns.KillXP(L, L) or (5 * L + 45)) / (KILL_S + 8)
+        local grindRate = QUEST_FIRST * 0.6 * (ns.KillXP and ns.KillXP(L, L) or (5 * L + 45)) / GrindS(L)
         -- A quest's worth is judged once you're there (its own start -> objectives -> hand-in): the trip
         -- to it is shared by every quest done in that place, so it's counted for the whole batch below,
         -- not against each quest alone - otherwise from a city every quest looked worse than grinding.
@@ -938,7 +955,7 @@ local function Plan(a)
         -- map gives a fraction of its XP at 30 - mobs near you beat it), and not against mobs too high
         for _, m in pairs(st.active) do
             local rate, seed = Rates(m)
-            if rate >= grindRate and not TooHard(m) and m.danger <= L + DANGER then
+            if rate >= grindRate and not TooHard(m) and m.danger <= L + DangerBy() then
                 cands[#cands + 1] = { rate = rate, seed = seed, m = m }
             end
         end
@@ -1115,7 +1132,7 @@ local function Plan(a)
     -- place the plan goes anyway in LEFTOVER_S or less, it's offered there as an optional line - it never
     -- holds a step up, and doing it doesn't count as going off the plan.
     for q, m in pairs(st.active) do
-        if m.inLog and (m.progress or 0) > 0 and not TooHard(m) and m.danger <= st.L + DANGER then
+        if m.inLog and (m.progress or 0) > 0 and not TooHard(m) and m.danger <= st.L + DangerBy() then
             local bestS, bestI, bestT
             for si, s in ipairs(steps) do
                 for ti, tk in ipairs(s.tasks) do
